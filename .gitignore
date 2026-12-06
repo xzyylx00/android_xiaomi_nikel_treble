@@ -1,5 +1,5 @@
 # Build outputs and generated files: this tree is source-only.
-gki/
+/gki/
 out/
 out-*/
 *.img
@@ -10,6 +10,18 @@ out-*/
 *.ko
 device/nikel/kmod/*.cmd
 device/nikel/kmod/.*.cmd
+device/nikel/kmod/**/*.cmd
+device/nikel/kmod/**/.*.cmd
+device/nikel/kmod/**/*.o
+device/nikel/kmod/**/*.d
+device/nikel/kmod/**/*.mod
+device/nikel/kmod/**/*.mod.c
+device/nikel/kmod/**/Module.symvers
+device/nikel/kmod/**/modules.order
+*.tar.gz
+*.tgz
+*.tar.xz
+*.zip
 *.mod
 *.mod.c
 Module.symvers

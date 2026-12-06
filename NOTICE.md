@@ -9,8 +9,8 @@ are produced locally by `scripts/prepare-vendor-ramdisk.sh`.
 
 - Linux kernel / Android GKI 6.6 — **GPL-2.0**. The full GPL-2.0 text is in
   `LICENSE`.
-- The deltas are the plain files under `patches/gki-modified-files/`,
-  listed in `patches/modified-files.list`. They are provided under
+- The deltas are the plain files under `gki/`,
+  listed in `modified-files.list`. They are provided under
   GPL-2.0.
 - Board code in `device/nikel/` (first-stage init, device tree, drivers) is
   provided under GPL-2.0 to match the kernel.
@@ -43,7 +43,7 @@ The following sources were consulted (not copied into this tree):
 - The MT6797 keypad, MT6351 PMIC and MT6351 vibrator register definitions
   (vendor tree).
 - ARM Mali GPU userspace/driver references (not used; no Mali userspace or
-  kernel driver is included — see `docs/GPU-PLAN.md`).
+  kernel driver is included).
 
 ## Tools
 

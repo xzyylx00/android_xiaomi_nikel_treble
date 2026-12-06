@@ -9,15 +9,13 @@ wrote, so the provenance of the code is unambiguous.
 - **Model:** DeepSeek V4.1 Flash 1017
 - **Provider / model ID:** `opencode-go` / `deepseek-v4.1-flash`
 - **Harness:** OpenCode (Code Mode: shell, file editing, search)
-- **Period:** the November 2026 bring-up sessions (see `HANDOFF.md`)
+- **Period:** the November 2026 bring-up sessions
 
 ## Files written by the AI
 
 All files in `device/nikel/` except `mt6797-nikel-full.dts` (vendor
 reference) and `live-hybrid-mmc.dts` (vendor DT that the AI edited), all of
-`patches/` (AI edits to the kernel), `scripts/` and `tools/` (AI-written),
-`docs/` (AI-written), `build.sh`, `README.md`, `HANDOFF.md`, `DOWNLOADS.md`,
-`compatibility.json` and this file. `LICENSE` and `COPYING` are the standard GPL-2.0 texts;
+`gki/` (AI edits to the kernel), `scripts/` and `tools/` (AI-written), `build.sh`, `README.md`, and this file. `LICENSE` and `COPYING` are the standard GPL-2.0 texts;
 `NOTICE.md` lists the third-party inputs.
 
 Third-party code that was **not** written by the AI: the Linux/GKI kernel
