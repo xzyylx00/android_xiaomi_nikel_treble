@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Minimal first-stage device tree for Xiaomi Redmi Note 4 MTK (nikel).
+ *
+ * The memory map and the large firmware reservations below are taken from
+ * the live 3.18 device tree / memblock dump on the actual handset, not from
+ * the old kernel's board DTS (which only described a 486 MiB window).
+ */
+
+/dts-v1/;
+
+#include "mt6797.dtsi"
+
+/ {
+	model = "Xiaomi Redmi Note 4 MTK (nikel)";
+	compatible = "xiaomi,nikel", "mediatek,mt6797";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x04600000>,	/* 0x40000000-0x445fffff */
+		      <0x0 0x44670000 0x0 0x49990000>,	/* 0x44670000-0x8dffffff */
+		      <0x0 0x8e600000 0x0 0x00a00000>,	/* 0x8e600000-0x8effffff */
+		      <0x0 0x90000000 0x0 0x1e000000>,	/* 0x90000000-0xadffffff */
+		      <0x0 0xb5000000 0x0 0x01000000>,	/* 0xb5000000-0xb5ffffff */
+		      <0x0 0xb6c00000 0x0 0x01200000>,	/* 0xb6c00000-0xb7dfffff */
+		      <0x0 0xb8000000 0x0 0x00190000>,	/* 0xb8000000-0xb818ffff */
+		      <0x0 0xb8198000 0x0 0x00008000>,	/* 0xb8198000-0xb819ffff */
+		      <0x0 0xb81b6000 0x0 0x0000a000>,	/* 0xb81b6000-0xb81bffff */
+		      <0x0 0xc0000000 0x0 0x40000000>;	/* 0xc0000000-0xffffffff */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Actual ATF image on this unit, from the live memblock dump. */
+		atf@44000000 {
+			reg = <0x0 0x44000000 0x0 0x00020000>;
+			no-map;
+		};
+
+		/* Old ram_console/pstore/minirdump window. Keep pstore here. */
+		ramoops@44400000 {
+			compatible = "ramoops";
+			reg = <0x0 0x44400000 0x0 0x00100000>;
+			record-size = <0x00010000>;
+			console-size = <0x00040000>;
+			pmsg-size = <0x00040000>;
+			ftrace-size = <0>;
+		};
+
+		/* Bootloader/LK scratch area. */
+		lk-scratch@445fd000 {
+			reg = <0x0 0x445fd000 0x0 0x00003000>;
+			no-map;
+		};
+
+		preloader@44800000 {
+			reg = <0x0 0x44800000 0x0 0x00100000>;
+			no-map;
+		};
+
+		lk@46000000 {
+			reg = <0x0 0x46000000 0x0 0x00400000>;
+			no-map;
+		};
+
+		adsp@ad000000 {
+			reg = <0x0 0xad000000 0x0 0x00e00000>;
+			no-map;
+		};
+
+		modem@b5000000 {
+			reg = <0x0 0xb5000000 0x0 0x01000000>;
+			no-map;
+		};
+
+		scp@b6c00000 {
+			reg = <0x0 0xb6c00000 0x0 0x01200000>;
+			no-map;
+		};
+
+		firmware@b806e000 {
+			reg = <0x0 0xb806e000 0x0 0x00152000>;
+			no-map;
+		};
+
+		memory-lowpower@c0000000 {
+			reg = <0x0 0xc0000000 0x0 0x40000000>;
+			no-map;
+		};
+
+		/* LK framebuffer: 1080x1920, vram=29229056 bytes. */
+		framebuffer@5e605000 {
+			reg = <0x0 0x5e605000 0x0 0x017bb000>;
+			no-map;
+		};
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		stdout-path = "serial0:921600n1";
+
+		/* Keep LK's framebuffer alive for a first-stage fbcon. */
+		framebuffer@5e605000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x5e605000 0x0 0x017bb000>;
+			width = <1080>;
+			height = <1920>;
+			stride = <4320>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins_a>;
+};

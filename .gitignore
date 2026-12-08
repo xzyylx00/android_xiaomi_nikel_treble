@@ -1,5 +1,4 @@
 # Build outputs and generated files: this tree is source-only.
-/gki/
 out/
 out-*/
 *.img
