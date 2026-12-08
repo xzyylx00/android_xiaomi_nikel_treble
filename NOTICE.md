@@ -32,7 +32,7 @@ are produced locally by `scripts/prepare-vendor-ramdisk.sh`.
 
 ## Hardware / driver references
 
-The following sources were consulted (not copied into this tree):
+The following sources were consulted:
 
 - MediaTek MT6797 BSP (display, I2C, PMIC, keys, LEDs, vibrator, sensors,
   charger), distributed by MediaTek/Xiaomi under GPL-2.0 in the reference

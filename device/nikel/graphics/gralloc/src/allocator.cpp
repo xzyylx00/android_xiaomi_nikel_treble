@@ -64,7 +64,9 @@ bool validateDescriptor(const BufferDescriptorInfo& d) {
     if (d.layerCount != 1) return false;
     if (d.format != PixelFormat::RGBA_8888 && d.format != PixelFormat::RGBX_8888 &&
         d.format != PixelFormat::RGBA_FP16 &&
-        d.format != PixelFormat::IMPLEMENTATION_DEFINED)
+        d.format != PixelFormat::IMPLEMENTATION_DEFINED &&
+        d.format != PixelFormat::YCBCR_420_888 &&
+        d.format != PixelFormat::BLOB)
         return false;
     if (d.reservedSize != 0) return false;
     for (const ExtendableType& option : d.additionalOptions) {
@@ -81,11 +83,32 @@ NativeHandle toAidlHandle(const native_handle_t* handle) {
     NativeHandle out;
     out.fds.reserve(handle->numFds);
     for (int i = 0; i < handle->numFds; i++) {
-        out.fds.emplace_back(dup(handle->data[i]));
+        // Keep transport fds out of the stdio range.  A dup() can return 0
+        // when stdin was closed; handing fd 0 to binder then closing it is
+        // how a later fence dup ends up on 0 and trips fdsan.
+        int fd = handle->data[i];
+        int dupFd = fd > 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 3) : -1;
+        if (dupFd <= 0 && fd > 0) {
+            dupFd = dup(fd);
+            if (dupFd == 0) {
+                int hi = fcntl(0, F_DUPFD_CLOEXEC, 3);
+                ::close(0);
+                dupFd = hi > 0 ? hi : -1;
+            }
+        }
+        out.fds.emplace_back(dupFd);
     }
     out.ints.assign(handle->data + handle->numFds,
                     handle->data + handle->numFds + handle->numInts);
     return out;
+}
+
+// Close only real descriptors; never close fd 0 as if it were an allocation.
+void closeHandleFds(native_handle_t* handle) {
+    if (handle == nullptr) return;
+    for (int i = 0; i < handle->numFds; i++) {
+        if (handle->data[i] > 0) ::close(handle->data[i]);
+    }
 }
 
 // Allocate one dmabuf and wrap it in a nikel native_handle_t.
@@ -175,7 +198,7 @@ ndk::ScopedAStatus Allocator::allocate2(const BufferDescriptorInfo& descriptor, 
         ndk::ScopedAStatus status = allocateOne(d, stridePx, size, name, &handles[i]);
         if (!status.isOk()) {
             for (int32_t j = 0; j < i; j++) {
-                native_handle_close(handles[j]);
+                closeHandleFds(handles[j]);
                 native_handle_delete(handles[j]);
             }
             return status;
@@ -187,7 +210,7 @@ ndk::ScopedAStatus Allocator::allocate2(const BufferDescriptorInfo& descriptor, 
     outResult->buffers.reserve(count);
     for (int32_t i = 0; i < count; i++) {
         outResult->buffers.push_back(toAidlHandle(handles[i]));
-        native_handle_close(handles[i]);
+        closeHandleFds(handles[i]);
         native_handle_delete(handles[i]);
     }
     return ndk::ScopedAStatus::ok();

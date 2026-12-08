@@ -81,12 +81,27 @@ struct Buffer {
     std::optional<Cta861_3> cta861_3;
 };
 
-std::mutex gMutex;
-std::map<const native_handle_t*, std::unique_ptr<Buffer>> gBuffers;
+// The mapper is dlopen()ed into every graphics client.  A process may destroy
+// its last GraphicBuffer after C++ static destructors have run (for example
+// binder pool threads or gui::ScreenCaptureResults at process exit), so a
+// namespace-scope registry would already be destroyed when freeBuffer() is
+// called.  That produced SIGSEGV / "pthread_mutex_lock called on a destroyed
+// mutex" in screencap.  Keep both objects alive for the lifetime of the
+// process instead; the kernel reclaims them at exit.
+std::mutex& registryMutex() {
+    static auto* mutex = new std::mutex;
+    return *mutex;
+}
+
+std::map<const native_handle_t*, std::unique_ptr<Buffer>>& registry() {
+    static auto* buffers = new std::map<const native_handle_t*, std::unique_ptr<Buffer>>;
+    return *buffers;
+}
 
 Buffer* findBuffer(const native_handle_t* handle) {
-    auto it = gBuffers.find(handle);
-    return it == gBuffers.end() ? nullptr : it->second.get();
+    auto& buffers = registry();
+    auto it = buffers.find(handle);
+    return it == buffers.end() ? nullptr : it->second.get();
 }
 
 uint32_t fourccForFormat(int32_t format) {
@@ -98,6 +113,10 @@ uint32_t fourccForFormat(int32_t format) {
             return DRM_FORMAT_XBGR8888;  // memory R,G,B,X (Mesa fallback mapping)
         case kFormatRgbaFp16:
             return DRM_FORMAT_ABGR16161616F;
+        case kFormatYcbcr420888:
+            return DRM_FORMAT_YUV420;
+        case kFormatBlob:
+            return DRM_FORMAT_R8;
         default:
             return 0;
     }
@@ -141,18 +160,21 @@ AIMapper_Error importBufferImpl(const native_handle_t* handle,
     buffer->layerCount = static_cast<uint32_t>(intAt(imported, INT_LAYER_COUNT));
 
     if (buffer->width <= 0 || buffer->height <= 0 || buffer->stridePx < buffer->width ||
-        buffer->size == 0 || buffer->fd < 0 || buffer->layerCount != 1) {
+        buffer->size == 0 || buffer->fd <= 0 || buffer->layerCount != 1) {
         LOGE("importBuffer: inconsistent handle %dx%d stride=%d size=%llu fd=%d", buffer->width,
              buffer->height, buffer->stridePx, (unsigned long long)buffer->size, buffer->fd);
-        native_handle_close(imported);
+        // Never close fd 0 here: it is stdio or an unrelated reused descriptor.
+        for (int i = 0; i < imported->numFds; i++) {
+            if (imported->data[i] > 0) ::close(imported->data[i]);
+        }
         native_handle_delete(imported);
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
 
 
     {
-        std::lock_guard<std::mutex> lock(gMutex);
-        gBuffers[imported] = std::move(buffer);
+        std::lock_guard<std::mutex> lock(registryMutex());
+        registry()[imported] = std::move(buffer);
     }
 
     *outBufferHandle = imported;
@@ -160,9 +182,10 @@ AIMapper_Error importBufferImpl(const native_handle_t* handle,
 }
 
 AIMapper_Error freeBufferImpl(buffer_handle_t handle) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    auto it = gBuffers.find(handle);
-    if (it == gBuffers.end()) {
+    std::lock_guard<std::mutex> lock(registryMutex());
+    auto& buffers = registry();
+    auto it = buffers.find(handle);
+    if (it == buffers.end()) {
         LOGE("freeBuffer: unknown handle %p", handle);
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
@@ -170,9 +193,15 @@ AIMapper_Error freeBufferImpl(buffer_handle_t handle) {
     if (b->map != MAP_FAILED) {
         munmap(b->map, b->size);
     }
-    native_handle_close(b->handle);
+    // native_handle_close() would also close fd 0 if a producer ever sent it
+    // as a "no fence"/invalid plane; fd 0 belongs to stdio and closing it lets
+    // a later fence dup land on 0, where fdsan aborts on close().  Only close
+    // real, positive descriptors that this handle owns.
+    for (int i = 0; i < b->handle->numFds; i++) {
+        if (b->handle->data[i] > 0) ::close(b->handle->data[i]);
+    }
     native_handle_delete(b->handle);
-    gBuffers.erase(it);
+    buffers.erase(it);
     return AIMAPPER_ERROR_NONE;
 }
 
@@ -197,7 +226,7 @@ AIMapper_Error lockImpl(buffer_handle_t handle, uint64_t cpuUsage, ARect accessR
         return AIMAPPER_ERROR_BAD_VALUE;
     }
 
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     Buffer* b = findBuffer(handle);
     if (!b) {
         LOGE("lock: unknown handle %p", handle);
@@ -229,7 +258,7 @@ AIMapper_Error lockImpl(buffer_handle_t handle, uint64_t cpuUsage, ARect accessR
 
 AIMapper_Error unlockImpl(buffer_handle_t handle, int* releaseFence) {
     if (releaseFence) *releaseFence = -1;
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     if (!findBuffer(handle)) {
         LOGE("unlock: unknown handle %p", handle);
         return AIMAPPER_ERROR_BAD_BUFFER;
@@ -238,7 +267,7 @@ AIMapper_Error unlockImpl(buffer_handle_t handle, int* releaseFence) {
 }
 
 AIMapper_Error flushLockedBufferImpl(buffer_handle_t handle) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     Buffer* b = findBuffer(handle);
     if (!b) return AIMAPPER_ERROR_BAD_BUFFER;
     if (b->map != MAP_FAILED) {
@@ -250,7 +279,7 @@ AIMapper_Error flushLockedBufferImpl(buffer_handle_t handle) {
 }
 
 AIMapper_Error rereadLockedBufferImpl(buffer_handle_t handle) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     Buffer* b = findBuffer(handle);
     if (!b) return AIMAPPER_ERROR_BAD_BUFFER;
     if (b->map != MAP_FAILED) {
@@ -292,6 +321,59 @@ int32_t provideOne(const Buffer* b, PROVIDE&& provide) {
     } else if constexpr (T == StandardMetadataType::CHROMA_SITING) {
         return provide(extendable(kChromaSitingName, 0));
     } else if constexpr (T == StandardMetadataType::PLANE_LAYOUTS) {
+        if (b->format == kFormatYcbcr420888) {
+            /* Planar YUV420: Y plane, then Cb and Cr at half resolution. */
+            const int64_t stride = static_cast<int64_t>(b->stridePx);
+            const int64_t chromaStride = stride / 2;
+            const int64_t ySize = stride * b->height;
+            const int64_t cSize = chromaStride * (b->height / 2);
+            PlaneLayout y;
+            y.components = {PlaneLayoutComponent{
+                    extendable(kPlaneComponentName,
+                               static_cast<int64_t>(PlaneLayoutComponentType::Y)),
+                    0, 8}};
+            y.offsetInBytes = 0;
+            y.sampleIncrementInBits = 8;
+            y.strideInBytes = stride;
+            y.widthInSamples = b->width;
+            y.heightInSamples = b->height;
+            y.totalSizeInBytes = ySize;
+            y.horizontalSubsampling = 1;
+            y.verticalSubsampling = 1;
+            PlaneLayout cb;
+            cb.components = {PlaneLayoutComponent{
+                    extendable(kPlaneComponentName,
+                               static_cast<int64_t>(PlaneLayoutComponentType::CB)),
+                    0, 8}};
+            cb.offsetInBytes = ySize;
+            cb.sampleIncrementInBits = 8;
+            cb.strideInBytes = chromaStride;
+            cb.widthInSamples = b->width / 2;
+            cb.heightInSamples = b->height / 2;
+            cb.totalSizeInBytes = cSize;
+            cb.horizontalSubsampling = 2;
+            cb.verticalSubsampling = 2;
+            PlaneLayout cr = cb;
+            cr.components = {PlaneLayoutComponent{
+                    extendable(kPlaneComponentName,
+                               static_cast<int64_t>(PlaneLayoutComponentType::CR)),
+                    0, 8}};
+            cr.offsetInBytes = ySize + cSize;
+            return provide(std::vector<PlaneLayout>{y, cb, cr});
+        }
+        if (b->format == kFormatBlob) {
+            /* JPEG/BLOB: one byte-addressable plane sized by the allocation. */
+            PlaneLayout blob;
+            blob.offsetInBytes = 0;
+            blob.sampleIncrementInBits = 8;
+            blob.strideInBytes = static_cast<int64_t>(b->size);
+            blob.widthInSamples = b->width;
+            blob.heightInSamples = b->height;
+            blob.totalSizeInBytes = static_cast<int64_t>(b->size);
+            blob.horizontalSubsampling = 1;
+            blob.verticalSubsampling = 1;
+            return provide(std::vector<PlaneLayout>{blob});
+        }
         PlaneLayout layout;
         layout.components = {
                 PlaneLayoutComponent{extendable(kPlaneComponentName,
@@ -343,7 +425,7 @@ int32_t provideOne(const Buffer* b, PROVIDE&& provide) {
 
 int32_t getStandardMetadataImpl(buffer_handle_t handle, int64_t typeRaw, void* outData,
                                 size_t outDataSize) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     Buffer* b = findBuffer(handle);
     if (!b) return -AIMAPPER_ERROR_BAD_BUFFER;
     auto provider = [&]<StandardMetadataType T>(auto&& provide) -> int32_t {
@@ -365,7 +447,7 @@ int32_t getMetadataImpl(buffer_handle_t handle, AIMapper_MetadataType type, void
 
 AIMapper_Error setStandardMetadataImpl(buffer_handle_t handle, int64_t typeRaw,
                                        const void* metadata, size_t metadataSize) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(registryMutex());
     Buffer* b = findBuffer(handle);
     if (!b) return AIMAPPER_ERROR_BAD_BUFFER;
     switch (static_cast<StandardMetadataType>(typeRaw)) {
@@ -515,9 +597,10 @@ AIMapper_Error dumpAllBuffersImpl(AIMapper_BeginDumpBufferCallback beginDumpBuff
     if (!beginDumpBufferCallback || !dumpBufferCallback) return AIMAPPER_ERROR_BAD_VALUE;
     std::vector<buffer_handle_t> handles;
     {
-        std::lock_guard<std::mutex> lock(gMutex);
-        handles.reserve(gBuffers.size());
-        for (const auto& entry : gBuffers) handles.push_back(entry.first);
+        std::lock_guard<std::mutex> lock(registryMutex());
+        auto& buffers = registry();
+        handles.reserve(buffers.size());
+        for (const auto& entry : buffers) handles.push_back(entry.first);
     }
     for (buffer_handle_t handle : handles) {
         beginDumpBufferCallback(context);

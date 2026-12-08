@@ -39,6 +39,17 @@
  *
  * sysfs: /sys/class/backlight/nikel/{brightness,max_brightness}
  *
+ * PROBE-ONLY BUILD: this driver is a fixed-brightness backlight.  The DCS
+ * write happens exactly once, from probe, while LK's video mode is still
+ * settling.  Runtime DSI writes are unsafe on this port: the bootloader
+ * leaves DSI0 running and Linux has no DSI0 interrupt handler, so a
+ * userspace/framework write to the VM command window can wedge the SoC.
+ * update_status() therefore never touches DSI or GPIO, and the brightness
+ * attributes are read-only (0444).  brightness always reads the fixed
+ * NK_DEFAULT_BRIGHTNESS value.  The stock DT's default-brightness = 128 is
+ * deliberately ignored; the compiled value wins.  Do not deploy the Lights
+ * HAL until a safe DSI command path exists.
+ *
  * The module is a loadable driver with no exported symbols and no KMI
  * changes.  It is intentionally usable both as a module and built-in.
  */
@@ -84,7 +95,7 @@
 #define DCS_SHORT_WRITE_1	0x15
 
 #define NK_MAX_BRIGHTNESS	255
-#define NK_DEFAULT_BRIGHTNESS	128
+#define NK_DEFAULT_BRIGHTNESS	200
 #define NK_DEFAULT_EN_GPIO	50
 
 struct nk_backlight {
@@ -218,18 +229,13 @@ static void nk_backlight_write(struct nk_backlight *bl, u32 level)
 	bl->last_level = level;
 }
 
+/*
+ * Probe-only: no runtime DSI or GPIO writes.  The panel is at the fixed
+ * NK_DEFAULT_BRIGHTNESS value set by probe.  Keep bd->props.brightness
+ * untouched so brightness reads back that value.
+ */
 static int nk_backlight_update_status(struct backlight_device *bd)
 {
-	struct nk_backlight *bl = bl_get_data(bd);
-	u32 level = bd->props.brightness;
-
-	if (bd->props.power != FB_BLANK_UNBLANK ||
-	    bd->props.fb_blank != FB_BLANK_UNBLANK)
-		level = 0;
-
-	mutex_lock(&bl->lock);
-	nk_backlight_write(bl, level);
-	mutex_unlock(&bl->lock);
 	return 0;
 }
 
@@ -237,15 +243,16 @@ static const struct backlight_ops nk_backlight_ops = {
 	.update_status = nk_backlight_update_status,
 };
 
-/* Let uid 2000 (adb shell) and the Lights HAL (system) test the node. */
+/* Read-only: no userspace or framework write may reach the unsafe DSI
+ * VM-command path.  brightness still reports the fixed probe value. */
 static const struct attribute nk_brightness_attr = {
 	.name = "brightness",
-	.mode = 0666,
+	.mode = 0444,
 };
 
 static const struct attribute nk_max_brightness_attr = {
 	.name = "max_brightness",
-	.mode = 0666,
+	.mode = 0444,
 };
 
 static int nk_backlight_probe(struct platform_device *pdev)
@@ -280,7 +287,11 @@ static int nk_backlight_probe(struct platform_device *pdev)
 	bl->en_gpio_base = NK_GPIO_BASE;
 	of_property_read_u32(np, "nikel,enable-pin", &bl->en_gpio);
 	of_property_read_u32(np, "gpio-base", &bl->en_gpio_base);
-	of_property_read_u32(np, "default-brightness", &level);
+
+	/* The stock DT says default-brightness = 128.  For this probe-only
+	 * build the compiled fixed value is authoritative: ignore the DT
+	 * override and always write 200/255 at probe. */
+	level = NK_DEFAULT_BRIGHTNESS;
 
 	bl->gpio = devm_ioremap(&pdev->dev, bl->en_gpio_base, 0x1000);
 	if (!bl->gpio)
@@ -306,10 +317,11 @@ static int nk_backlight_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(bl->bd),
 				     "cannot register backlight\n");
 
-	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_brightness_attr, 0666);
-	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_max_brightness_attr, 0666);
+	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_brightness_attr, 0444);
+	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_max_brightness_attr, 0444);
 
-	/* Propagate the initial value once; later writes come from sysfs. */
+	/* The one and only DSI write.  It runs from probe, before Android
+	 * video mode is fully active; update_status() is a no-op afterwards. */
 	mutex_lock(&bl->lock);
 	nk_backlight_write(bl, bl->bd->props.brightness);
 	mutex_unlock(&bl->lock);

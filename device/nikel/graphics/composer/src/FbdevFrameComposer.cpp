@@ -26,6 +26,10 @@
 #include <cerrno>
 #include <cstring>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <sync/sync.h>
 
 #include "Display.h"
@@ -38,6 +42,42 @@ namespace {
 
 inline uint32_t SwapRedBlue(uint32_t v) {
     return (v & 0xFF00FF00u) | ((v & 0x00FF0000u) >> 16) | ((v & 0x000000FFu) << 16);
+}
+
+// Copy one row of RGBA_8888 (SurfaceFlinger's client target) into the BGRA
+// framebuffer, swapping the R and B bytes.
+//
+// fb0 is mmap()ed by simplefb through fb_pgprotect(), i.e. write-combining.
+// A vectorised 32-bit mask/shift swap (which is what clang emits for the old
+// scalar loop) only reaches ~1.4 GB/s into WC memory; a single-byte-shuffle
+// with NEON TBL reaches the same ~2.1 GB/s as a plain 16-byte copy, so the
+// R/B swap becomes effectively free.  Measured on v10, 1080x1920:
+//   scalar / mask-swap 6.2 ms, TBL swap 3.8 ms, plain NEON copy 3.9 ms.
+inline void SwapRedBlueRow(const uint8_t* src, uint8_t* dst, uint32_t widthPx) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    // Per 4-byte pixel: [R,G,B,A] -> [B,G,R,A].
+    static const uint8_t kSwapRB[16] = {2, 1, 0, 3, 6, 5, 4, 7,
+                                        10, 9, 8, 11, 14, 13, 12, 15};
+    const uint8x16_t idx = vld1q_u8(kSwapRB);
+    const uint32_t n = widthPx * 4;
+    uint32_t x = 0;
+    for (; x + 16 <= n; x += 16) {
+        vst1q_u8(dst + x, vqtbl1q_u8(vld1q_u8(src + x), idx));
+    }
+    for (; x + 4 <= n; x += 4) {
+        uint32_t v;
+        memcpy(&v, src + x, sizeof(v));
+        v = SwapRedBlue(v);
+        memcpy(dst + x, &v, sizeof(v));
+    }
+#else
+    for (uint32_t x = 0; x < widthPx; ++x) {
+        uint32_t v;
+        memcpy(&v, src + static_cast<size_t>(x) * 4, sizeof(v));
+        v = SwapRedBlue(v);
+        memcpy(dst + static_cast<size_t>(x) * 4, &v, sizeof(v));
+    }
+#endif
 }
 
 }  // namespace
@@ -182,14 +222,19 @@ HWC3::Error FbdevFrameComposer::presentClientTarget(Display* display) {
     const size_t srcStridePx = guest.strideBytes / 4;
     const size_t dstStridePx = mFbdev.stride / 4;
 
-    const auto* srcPx = static_cast<const uint32_t*>(src);
-    auto* dstPx = reinterpret_cast<uint32_t*>(mFbdev.map);
+    if (mFrameCount == 0) {
+        ALOGI("%s: first blit dst=%p smem_start=0x%lx fb_stride=%zu src_stride=%zu",
+              __FUNCTION__, mFbdev.map, mFbdev.smemStart, dstStridePx * 4,
+              srcStridePx * 4);
+    }
+
+    const auto* srcBytes = static_cast<const uint8_t*>(src);
+    auto* dstBytes = static_cast<uint8_t*>(mFbdev.map);
+    const size_t srcStrideBytes = guest.strideBytes;
+    const size_t dstStrideBytes = mFbdev.stride;
     for (uint32_t y = 0; y < copyHeight; ++y) {
-        const uint32_t* s = srcPx + static_cast<size_t>(y) * srcStridePx;
-        uint32_t* d = dstPx + static_cast<size_t>(y) * dstStridePx;
-        for (uint32_t x = 0; x < copyWidth; ++x) {
-            d[x] = SwapRedBlue(s[x]);
-        }
+        SwapRedBlueRow(srcBytes + static_cast<size_t>(y) * srcStrideBytes,
+                       dstBytes + static_cast<size_t>(y) * dstStrideBytes, copyWidth);
     }
 
     munmap(src, mapLength);

@@ -61,6 +61,10 @@ HWC3::Error FbdevOpen(FbdevInfo* info, bool map) {
     info->height = var.yres;
     info->stride = fix.line_length;
     info->bpp = var.bits_per_pixel;
+    info->smemStart = fix.smem_start;
+    info->smemLen = fix.smem_len;
+    info->xoffset = var.xoffset;
+    info->yoffset = var.yoffset;
 
     // The panel reports its physical size in millimetres.  Fall back to
     // sensible phone values if the simplefb driver leaves them at zero.
@@ -75,8 +79,11 @@ HWC3::Error FbdevOpen(FbdevInfo* info, bool map) {
     if (info->dpiX == 0) info->dpiX = 420;
     if (info->dpiY == 0) info->dpiY = 420;
 
-    ALOGI("%s: %ux%u stride=%u bpp=%u (%ux%u mm, dpi %ux%u)", __FUNCTION__, info->width,
-          info->height, info->stride, info->bpp, var.width, var.height, info->dpiX, info->dpiY);
+    ALOGI("%s: %ux%u stride=%u bpp=%u smem_start=0x%lx smem_len=%u xoff=%u yoff=%u "
+          "(%ux%u mm, dpi %ux%u)",
+          __FUNCTION__, info->width, info->height, info->stride, info->bpp,
+          info->smemStart, info->smemLen, info->xoffset, info->yoffset, var.width,
+          var.height, info->dpiX, info->dpiY);
 
     if (map) {
         info->mapSize = fix.smem_len;

@@ -62,6 +62,7 @@ class IioSensor {
 
     bool OpenDevice(const char* name, std::string* error);
     bool OpenAttributes(std::string* error);
+    void LoadMountMatrix();
     int OpenAttr(const char* name) const;
     bool ReadIntFd(int fd, int64_t* value) const;
     bool ReadFloatAttr(const char* name, float* value) const;
@@ -79,6 +80,11 @@ class IioSensor {
     float scale_y_ = 1.0f;
     float scale_z_ = 1.0f;
     float scale_value_ = 1.0f;
+
+    // Sensor-to-Android coordinate mapping (row-major).  The kernel only
+    // exposes the DT mount matrix through sysfs; it does not apply it to the
+    // raw attributes, so the HAL must do the rotation itself.
+    float mount_[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
 
     int64_t proximity_threshold_ = 150;
 };

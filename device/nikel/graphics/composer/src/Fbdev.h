@@ -39,6 +39,12 @@ struct FbdevInfo {
     uint32_t bpp = 0;
     uint32_t dpiX = 0;
     uint32_t dpiY = 0;
+    // Physical identity of the framebuffer, logged so the first-stage RDMA
+    // programming can be checked against the buffer the composer writes.
+    unsigned long smemStart = 0;
+    uint32_t smemLen = 0;
+    uint32_t xoffset = 0;
+    uint32_t yoffset = 0;
 };
 
 // Opens /dev/fb0 and fills `info`.  When `map` is true the framebuffer is

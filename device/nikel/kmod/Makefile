@@ -7,6 +7,7 @@ obj-m += nikel_keypad.o
 obj-m += nikel_pwrkey.o
 obj-m += nikel_leds.o
 obj-m += nikel_backlight.o
+obj-m += nikel_disp_probe.o
 obj-m += nikel_flashlight.o
 obj-m += nikel_vibrator.o
 obj-m += nikel_consys.o

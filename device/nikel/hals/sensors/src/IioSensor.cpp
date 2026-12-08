@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +29,91 @@ constexpr float kDefaultGyroScale = 0.001065f;    // rad/s per LSB
 constexpr float kDefaultMagnScale = 0.001f;       // uT per LSB (0.00001 G * 100)
 constexpr float kDefaultLightScale = 1.0f;        // lux per LSB
 constexpr float kDefaultTempScale = 0.001f;       // degrees C per LSB (milli-C)
+
+// nikel board mounting, derived from the stock vendor DT and confirmed by the
+// live HAL:
+//   cust_accel@0 { direction = <3>; }  -> Android = ( raw_y, -raw_x,  raw_z)
+//   cust_gyro@0  { direction = <1>; }  -> same package as the accelerometer;
+//                                        use the accelerometer rotation
+//   cust_mag@0   { direction = <2>; }  -> Android = (-raw_x, -raw_y,  raw_z)
+//
+// The raw IIO attributes are in chip coordinates.  The kernel's bmi160 and
+// yas5xx drivers only publish `in_mount_matrix`; they do not rotate the raw
+// attributes, so the HAL applies the rotation here.
+constexpr float kAccelGyroMount[3][3] = {
+        {0.0f, 1.0f, 0.0f},
+        {-1.0f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 1.0f},
+};
+
+constexpr float kMagnetometerMount[3][3] = {
+        {-1.0f, 0.0f, 0.0f},
+        {0.0f, -1.0f, 0.0f},
+        {0.0f, 0.0f, 1.0f},
+};
+
+bool IsDigitOrSign(char c) {
+    return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.';
+}
+
+// Parses the IIO mount matrix format: "a, b, c; d, e, f; g, h, i".
+bool ParseMountMatrix(const char* text, float matrix[3][3]) {
+    float values[9] = {0.0f};
+    int count = 0;
+    const char* cursor = text;
+    while (*cursor != '\0' && count < 9) {
+        while (*cursor != '\0' && !IsDigitOrSign(*cursor)) {
+            ++cursor;
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+        char* end = nullptr;
+        errno = 0;
+        float value = std::strtof(cursor, &end);
+        if (end == cursor || errno != 0) {
+            return false;
+        }
+        values[count++] = value;
+        cursor = end;
+    }
+    if (count != 9) {
+        return false;
+    }
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            matrix[row][column] = values[row * 3 + column];
+        }
+    }
+    return true;
+}
+
+bool IsIdentityMatrix(const float matrix[3][3]) {
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const float expected = (row == column) ? 1.0f : 0.0f;
+            if (std::fabs(matrix[row][column] - expected) > 0.0001f) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void CopyMatrix(const float source[3][3], float destination[3][3]) {
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            destination[row][column] = source[row][column];
+        }
+    }
+}
+
+void LogMatrix(const char* what, const float matrix[3][3]) {
+    ALOGI("sensors: %s matrix [%g %g %g; %g %g %g; %g %g %g]", what,
+          matrix[0][0], matrix[0][1], matrix[0][2],
+          matrix[1][0], matrix[1][1], matrix[1][2],
+          matrix[2][0], matrix[2][1], matrix[2][2]);
+}
 
 void Trim(char* s) {
     size_t n = std::strlen(s);
@@ -179,6 +265,51 @@ bool ReadScale(int dir_fd, const char* axis_name, const char* global_name, float
 
 }  // namespace
 
+void IioSensor::LoadMountMatrix() {
+    const float(*board_matrix)[3] = nullptr;
+    const char* sensor_name = nullptr;
+
+    switch (kind_) {
+        case IioKind::kAccelerometer:
+            sensor_name = "accelerometer";
+            board_matrix = kAccelGyroMount;
+            break;
+        case IioKind::kGyroscope:
+            sensor_name = "gyroscope";
+            board_matrix = kAccelGyroMount;
+            break;
+        case IioKind::kMagnetometer:
+            sensor_name = "magnetometer";
+            board_matrix = kMagnetometerMount;
+            break;
+        case IioKind::kLight:
+        case IioKind::kProximity:
+        case IioKind::kTemperature:
+            return;
+    }
+    if (board_matrix == nullptr) {
+        return;
+    }
+
+    // Prefer a real DT matrix when the kernel has one.  An identity matrix
+    // here means the DT has no mount-matrix (the driver logs "using
+    // identity"), which is wrong for this board, so fall back to the stock
+    // vendor direction values.
+    char buffer[256];
+    float dt_matrix[3][3];
+    if (ReadFileAt(dir_fd_, "in_mount_matrix", buffer, sizeof(buffer)) &&
+        ParseMountMatrix(buffer, dt_matrix) && !IsIdentityMatrix(dt_matrix)) {
+        CopyMatrix(dt_matrix, mount_);
+        ALOGI("sensors: %s using DT mount matrix", sensor_name);
+        LogMatrix("DT", mount_);
+        return;
+    }
+
+    CopyMatrix(board_matrix, mount_);
+    ALOGI("sensors: %s using nikel board mount matrix", sensor_name);
+    LogMatrix("board", mount_);
+}
+
 bool IioSensor::OpenAttributes(std::string* error) {
     auto fail = [&](const char* what) {
         if (error != nullptr) {
@@ -186,6 +317,8 @@ bool IioSensor::OpenAttributes(std::string* error) {
         }
         return false;
     };
+
+    LoadMountMatrix();
 
     switch (kind_) {
         case IioKind::kAccelerometer:
@@ -308,9 +441,12 @@ bool IioSensor::Read(IioReading* reading) {
         if (!ReadIntFd(x_fd_, &x) || !ReadIntFd(y_fd_, &y) || !ReadIntFd(z_fd_, &z)) {
             return false;
         }
-        reading->x = static_cast<float>(x) * sx;
-        reading->y = static_cast<float>(y) * sy;
-        reading->z = static_cast<float>(z) * sz;
+        const float raw_x = static_cast<float>(x) * sx;
+        const float raw_y = static_cast<float>(y) * sy;
+        const float raw_z = static_cast<float>(z) * sz;
+        reading->x = mount_[0][0] * raw_x + mount_[0][1] * raw_y + mount_[0][2] * raw_z;
+        reading->y = mount_[1][0] * raw_x + mount_[1][1] * raw_y + mount_[1][2] * raw_z;
+        reading->z = mount_[2][0] * raw_x + mount_[2][1] * raw_y + mount_[2][2] * raw_z;
         reading->valid = true;
         return true;
     };

@@ -523,12 +523,15 @@ void Sensors::OnCallbackBinderDied(void* cookie) {
     if (self == nullptr) {
         return;
     }
-    ALOGE("sensors: ISensorsCallback binder died, stopping event generation");
-    {
-        std::lock_guard<std::mutex> guard(self->lock_);
-        self->running_ = false;
-    }
-    self->wake_cv_.notify_all();
+    // Do NOT stop the poll thread here.  When the HAL process is restarted,
+    // sensorservice creates a new callback and calls initialize() again; a
+    // death notification from the previous callback can arrive just after the
+    // new poll thread starts.  Stopping on that stale notification leaves the
+    // process alive with no poll thread (binder-only), so sensorservice keeps
+    // the accelerometer "active" but never receives another sample and the
+    // display rotation freezes.  The next initialize() resets the FMQ and
+    // restarts polling; until then PostEvent simply drops into the old queue.
+    ALOGE("sensors: ISensorsCallback binder died; keeping poll thread for reconnect");
 }
 
 }  // namespace sensors

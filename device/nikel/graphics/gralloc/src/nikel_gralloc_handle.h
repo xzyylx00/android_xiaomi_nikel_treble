@@ -50,12 +50,18 @@ constexpr int32_t kFormatRgba8888 = 1; // HAL_PIXEL_FORMAT_RGBA_8888
 constexpr int32_t kFormatRgbx8888 = 2; // HAL_PIXEL_FORMAT_RGBX_8888
 constexpr int32_t kFormatRgbaFp16 = 0x16; // HAL_PIXEL_FORMAT_RGBA_FP16
 constexpr int32_t kFormatImplementationDefined = 0x22; // HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED
+constexpr int32_t kFormatBlob = 33; // HAL_PIXEL_FORMAT_BLOB
+constexpr int32_t kFormatYcbcr420888 = 35; // HAL_PIXEL_FORMAT_YCBCR_420_888
 
 inline int32_t bytesPerPixel(int32_t format) {
     if (format == kFormatRgba8888 || format == kFormatRgbx8888 ||
         format == kFormatImplementationDefined)
         return 4;
     if (format == kFormatRgbaFp16) return 8;
+    /* Planar YUV420 is 1.5 bytes/pixel; round up to 2 so the Y/Cb/Cr planes
+     * always fit without a separate 3/2 size calculation. */
+    if (format == kFormatYcbcr420888) return 2;
+    if (format == kFormatBlob) return 1;
     return 0;
 }
 

@@ -1,0 +1,11 @@
+# One-shot repair of a stale Settings.System.SCREEN_BRIGHTNESS value.
+#
+# Android defaults the setting to 102/255 (40%) on a fresh /data.  Images
+# created before the panel backlight path worked may have 1..5 stored, which
+# the framework faithfully applies on every boot and leaves the panel almost
+# dark.  The script repairs only such an obviously broken value, once, via the
+# normal Settings -> DisplayPowerController -> Lights HAL path.  It does not
+# write /sys/class/backlight directly.
+
+on property:sys.boot_completed=1
+    exec - root root -- /system/bin/sh /vendor/bin/nikel-brightness-default.sh

@@ -1,0 +1,11 @@
+# Freezer boot guard.
+#
+# The service definition and the early "on init" start moved to
+# /vendor/etc/init/hw/init.mt6797.rc, which the GSI's init.rc imports
+# directly.  Files under /vendor/etc/init/ can be parsed after the "init"
+# trigger in this ramdisk flow, which made the old on-init rule start the
+# guard too late.  Keeping this file comment-only avoids a duplicate
+# service definition.
+#
+# Script: /vendor/bin/nikel-freezer-guard.sh
+# Evidence: docs/FREEZER-BOOT-HANG-2026-12-07.md

@@ -578,6 +578,102 @@ static void arm_failsafe(unsigned long ms)
 	}
 }
 
+/* Boot-wide failsafe: a wedged probe must not become a hung_task panic. */
+static long boot_failsafe_pid = -1;
+
+static void boot_failsafe_arm(unsigned long ms)
+{
+	long pid = sc5(SYS_clone, 17 /*SIGCHLD*/, 0, 0, 0, 0);
+
+	boot_failsafe_pid = pid;
+	if (pid == 0) {
+		long fd;
+
+		sleep_ms(ms);
+		klog("nikel-init: BOOT FAILSAFE reset\n");
+		fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/nikel_reset",
+			 O_WRONLY, 0);
+		if (fd >= 0) {
+			sc3(SYS_write, fd, (long)"1", 1);
+			sc1(SYS_close, fd);
+		}
+		for (;;)
+			sleep_ms(30000);
+	}
+}
+
+static void boot_failsafe_cancel(void)
+{
+	if (boot_failsafe_pid > 0) {
+		sc2(SYS_kill, boot_failsafe_pid, 9);
+		boot_failsafe_pid = -1;
+	}
+}
+
+static int wdt_disabled;
+
+/* Set as soon as Android's root is being prepared.  The eMMC host must not
+ * be unbound or rescanned after this point: a late unbind runs device
+ * release (mmc_host_classdev_release -> wakeup_source_remove ->
+ * synchronize_srcu) while block I/O may still be in flight, and can tear
+ * the host out from under Android.  Recovery is only meaningful before the
+ * first mount, so lock it out permanently afterwards. */
+static int android_handoff;
+static int mmc_host_cycled;
+
+static void watchdog_disable(void)
+{
+	long wfd;
+
+	if (wdt_disabled)
+		return;
+	wfd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/watchdog", O_WRONLY, 0);
+	if (wfd >= 0) {
+		sc3(SYS_write, wfd, (long)"V", 1);
+		sc1(SYS_close, wfd);
+		wdt_disabled = 1;
+		klog("nikel-init: watchdog stopped for first stage\n");
+	} else {
+		klog_hex("nikel-init: watchdog open rc=", (unsigned int)wfd);
+	}
+}
+
+/* mmc_rescan() scans a non-removable card only once; cycle msdc0 to force a
+ * fresh host init + scan when the kexec handoff left it in a bad state. */
+static void mmc_wait_rescan(void)
+{
+	int attempt;
+	int t;
+
+	/* Never cycle the eMMC host after Android's root is being prepared,
+	 * and never more than once per boot.  The scan retry only exists for
+	 * the kexec handoff; it is not an error-recovery mechanism. */
+	if (android_handoff || mmc_host_cycled) {
+		klog("nikel-init: mmc recovery vetoed (Android handoff)\n");
+		return;
+	}
+
+	for (attempt = 0; attempt < 3; attempt++) {
+		int ticks = attempt ? 20 : 30;	/* 4 s, first attempt 6 s */
+
+		for (t = 0; t < ticks; t++) {
+			if (have("/dev/mmcblk0"))
+				return;
+			sleep_ms(200);
+		}
+		if (attempt == 2)
+			break;
+		klog_hex("nikel-init: mmc recovery attempt=", attempt + 1);
+		mmc_host_cycled = 1;
+		write_str("/sys/bus/platform/drivers/mtk-msdc/unbind",
+			  "11230000.msdc0");
+		sleep_ms(300);
+		write_str("/sys/bus/platform/drivers/mtk-msdc/bind",
+			  "11230000.msdc0");
+		sleep_ms(500);
+	}
+}
+
 static void hotplug_cpu(int cpu)
 {
 	char path[64];
@@ -3126,82 +3222,538 @@ static int gsi_boot(void)
 }
 
 
-/* Dump the LK display state through /dev/mem so we know whether the DSI is
- * still running and which address RDMA scans.  Runs in the first stage, before
- * any kernel display driver could touch it. */
-static void disp_regs_dump(void)
-{
-	long fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/mem", O_RDWR, 0);
-	long m, r, d, t;
+/* ---------------------------------------------------------------------
+ * Display: RDMA0 -> DSI0 scan-out for the simple-framebuffer at 0x5e605000.
+ *
+ * LK leaves DSI0, the MIPI PHY and the NT35532 panel running, but stops
+ * RDMA0.  The bare-metal re-program below copies the 3.18 BSP:
+ *
+ *   ddp_rdma_ex.c:131-168  rdma_reset()        soft reset, 0x700==0x100
+ *   ddp_rdma_ex.c:471-578  rdma_config()       size/format/addr/pitch/bg
+ *   ddp_rdma_ex.c:237-437  rdma_set_ultra_l()  GMC/FIFO/SODI/DVFS thresholds
+ *   ddp_rdma_ex.c:96-115   rdma_start()        engine enable
+ *   primary_display.c:3307 disp_lcm_init()     panel 0x11/0x29 after DSI start
+ *   nt35532_fhd_boe_vdo_lcm.c:783-788          sleep-out/display-on tail
+ *   nt35532_fhd_boe_vdo_lcm.c:1593-1615        lcm_setbacklight_cmdq()
+ *
+ * The old code wrote SIZE_CON/MEM_CON/PITCH/START/FIFO and GLOBAL_CON but
+ * never MEM_GMC_SETTING_0..2 (0x30/0x34/0x3c) nor the SODI/DVFS watermarks.
+ * Without the GMC watermarks the RDMA FIFO has no memory-request thresholds:
+ * it scans for a short while and then underruns permanently, and the output
+ * is the black background.  Linux has no RDMA0/DSI0 interrupt handler, so
+ * both blocks are masked and their latched status is cleared.
+ */
+#define NIKEL_MMSYS_BASE	0x14000000UL
+#define NIKEL_RDMA0_BASE	0x1400f000UL
+#define NIKEL_DSI0_BASE		0x1401c000UL
+#define NIKEL_MIPITX_BASE	0x10215000UL
 
-	if (fd < 0) {
-		klog_hex("nikel-disp: /dev/mem rc=", (unsigned int)fd);
-		return;
-	}
-	m = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x14000000);
-	r = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x1400f000);
-	d = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x1401c000);
-	t = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x10215000);
-	if (m < 0 || r < 0 || d < 0 || t < 0) {
-		klog_hex("nikel-disp: mmap m/r/d/t=", (unsigned int)m);
-		klog_hex("nikel-disp: mmap r=", (unsigned int)r);
-		klog_hex("nikel-disp: mmap d=", (unsigned int)d);
-		klog_hex("nikel-disp: mmap t=", (unsigned int)t);
+/* RDMA0 registers, ddp_reg.h:2400-2440. */
+#define RDMA_INT_ENABLE		0x000
+#define RDMA_INT_STATUS		0x004
+#define RDMA_GLOBAL_CON		0x010
+#define RDMA_SIZE_CON_0		0x014
+#define RDMA_SIZE_CON_1		0x018
+#define RDMA_MEM_CON		0x024
+#define RDMA_SRC_PITCH		0x02c
+#define RDMA_GMC_SETTING_0	0x030
+#define RDMA_GMC_SETTING_1	0x034
+#define RDMA_MEM_SLOW_CON	0x038
+#define RDMA_GMC_SETTING_2	0x03c
+#define RDMA_FIFO_CON		0x040
+#define RDMA_BG_CON_0		0x0a0
+#define RDMA_BG_CON_1		0x0a4
+#define RDMA_THRESHOLD_SODI	0x0a8
+#define RDMA_THRESHOLD_DVFS	0x0ac
+#define RDMA_SRAM_SEL		0x0b0
+#define RDMA_MEM_START_ADDR	0xf00
+#define RDMA_OUT_P_CNT		0x0f8
+#define RDMA_OUT_LINE_CNT	0x0fc
+
+/* DSI0 registers, ddp_reg.h:905-955. */
+#define DSI_START		0x000
+#define DSI_INTEN		0x008
+#define DSI_INTSTA		0x00c
+#define DSI_MODE_CTRL		0x014
+#define DSI_PHY_LCCON		0x104
+#define DSI_VM_CMD_CON		0x130
+
+/* /dev/fb0 identity, read with FBIOGET_* at first stage.  The RDMA must
+ * scan the same physical buffer the composer writes; do not assume the
+ * simplefb address/size from the DT. */
+#define FBIOGET_VSCREENINFO	0x4600
+#define FBIOGET_FSCREENINFO	0x4602
+
+struct fb_bitfield {
+	unsigned int offset;
+	unsigned int length;
+	unsigned int msb_right;
+};
+
+struct fb_var_screeninfo {
+	unsigned int xres;
+	unsigned int yres;
+	unsigned int xres_virtual;
+	unsigned int yres_virtual;
+	unsigned int xoffset;
+	unsigned int yoffset;
+	unsigned int bits_per_pixel;
+	unsigned int grayscale;
+	struct fb_bitfield red;
+	struct fb_bitfield green;
+	struct fb_bitfield blue;
+	struct fb_bitfield transp;
+	unsigned int nonstd;
+	unsigned int activate;
+	unsigned int height;
+	unsigned int width;
+	unsigned int accel_flags;
+	unsigned int pixclock;
+	unsigned int left_margin;
+	unsigned int right_margin;
+	unsigned int upper_margin;
+	unsigned int lower_margin;
+	unsigned int hsync_len;
+	unsigned int vsync_len;
+	unsigned int sync;
+	unsigned int vmode;
+	unsigned int rotate;
+	unsigned int colorspace;
+	unsigned int reserved[4];
+};
+
+struct fb_fix_screeninfo {
+	char id[16];
+	unsigned long smem_start;
+	unsigned int smem_len;
+	unsigned int type;
+	unsigned int type_aux;
+	unsigned int visual;
+	unsigned short xpanstep;
+	unsigned short ypanstep;
+	unsigned short ywrapstep;
+	unsigned int line_length;
+	unsigned long mmio_start;
+	unsigned int mmio_len;
+	unsigned int accel;
+	unsigned short capabilities;
+	unsigned short reserved[2];
+};
+
+struct nikel_fb_mode {
+	unsigned int width;
+	unsigned int height;
+	unsigned int pitch;
+	unsigned int bpp;
+	unsigned int xoffset;
+	unsigned int yoffset;
+	unsigned long smem_start;
+	unsigned int smem_len;
+};
+
+static int fb_get_mode(struct nikel_fb_mode *m)
+{
+	long fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/fb0", O_RDWR, 0);
+	struct fb_var_screeninfo var;
+	struct fb_fix_screeninfo fix;
+
+	if (fd < 0)
+		return -1;
+	if (sc3(SYS_ioctl, fd, FBIOGET_VSCREENINFO, (long)&var) < 0 ||
+	    sc3(SYS_ioctl, fd, FBIOGET_FSCREENINFO, (long)&fix) < 0) {
 		sc1(SYS_close, fd);
-		return;
+		return -1;
 	}
-	klog_hex("nikel-disp: mmsys+08c=", *(volatile unsigned int *)(m + 0x08c));
-	klog_hex("nikel-disp: mmsys+090=", *(volatile unsigned int *)(m + 0x090));
-	klog_hex("nikel-disp: mmsys+094=", *(volatile unsigned int *)(m + 0x094));
-	klog_hex("nikel-disp: mmsys+098=", *(volatile unsigned int *)(m + 0x098));
-	klog_hex("nikel-disp: mmsys+0a0=", *(volatile unsigned int *)(m + 0x0a0));
-	klog_hex("nikel-disp: rdma0_mem=", *(volatile unsigned int *)(r + 0xf00));
-	klog_hex("nikel-disp: rdma0_size=", *(volatile unsigned int *)(r + 0xf04));
-	klog_hex("nikel-disp: rdma0_ctrl=", *(volatile unsigned int *)(r + 0x000));
-	klog_hex("nikel-disp: dsi_start=", *(volatile unsigned int *)(d + 0x000));
-	klog_hex("nikel-disp: dsi_status=", *(volatile unsigned int *)(d + 0x004));
-	klog_hex("nikel-disp: mipi_tx+00=", *(volatile unsigned int *)(t + 0x000));
-	klog_hex("nikel-disp: mipi_tx+04=", *(volatile unsigned int *)(t + 0x004));
+	m->width = var.xres;
+	m->height = var.yres;
+	m->pitch = fix.line_length;
+	m->bpp = var.bits_per_pixel;
+	m->xoffset = var.xoffset;
+	m->yoffset = var.yoffset;
+	m->smem_start = fix.smem_start;
+	m->smem_len = fix.smem_len;
 	sc1(SYS_close, fd);
+	return m->width && m->height && m->pitch ? 0 : -1;
 }
 
-/* LK left the DSI0/PHY running but stopped the RDMA pixel path (mem=0).
- * Re-program RDMA0 to scan the simplefb buffer and route it to DSI0. */
+#define NIKEL_FB_PA		0x5e605000UL
+
+/* DCS short write with one parameter through the video-mode command
+ * window.  This is mtk_dsi.c:1188-1211 (mainline) and
+ * ddp_dsi.c:2254-2345 + 1969-1981 (vendor): program VM_CMD_CON, clear
+ * VM_CMD_DONE, pulse VM_CMD_START, poll VM_CMD_DONE, drop the trigger. */
+static void disp_dsi_vm_write(volatile unsigned int *D, unsigned int cmd,
+			      unsigned int data)
+{
+	unsigned int con, s;
+	int i;
+
+	con = (1u << 0) | (1u << 5) |		/* VM_CMD_EN|TS_VFP_EN */
+	      (0x15u << 8) |			/* DCS short write, 1 param */
+	      (cmd << 16) | (data << 24);
+	D[DSI_VM_CMD_CON / 4] = con;
+
+	D[DSI_INTSTA / 4] &= ~(1u << 5);	/* clear VM_CMD_DONE */
+	s = D[DSI_START / 4];
+	D[DSI_START / 4] = s & ~(1u << 16);
+	D[DSI_START / 4] = s | (1u << 16);
+	for (i = 0; i < 100; i++) {
+		if (D[DSI_INTSTA / 4] & (1u << 5))
+			break;
+		sleep_ms(1);
+	}
+	D[DSI_START / 4] &= ~(1u << 16);
+}
+
+/* RDMA watermark profile.  The mainline four-field GMC0 value 0x40402020
+ * does not stick on this register: bits 30 and 13 read back as 0 and the
+ * register returns 0x00400020.  The vendor rdma_set_ultra_l() fields
+ * (0x00c400a8 / 0x00a80070 / 0xff, plus SODI/DVFS) read back exactly, so
+ * use those valid fields.  Keep the mainline 70%-of-512 FIFO threshold
+ * (0x166) for DSI headroom. */
+static void disp_rdma_program(volatile unsigned int *R, unsigned int addr,
+			      unsigned int width, unsigned int height,
+			      unsigned int pitch, unsigned int bpp, int use_sram,
+			      int mmsys_450)
+{
+	unsigned int v;
+	int i;
+
+	/* rdma_reset(): ddp_rdma_ex.c:131-168, mtk_disp_rdma.c:190-204.
+	 * Always start from the idle state once, at the initial disp_start().
+	 * There is deliberately no later re-arm: re-programming this block
+	 * while the live video engine is running wedged the first stage. */
+	v = R[RDMA_GLOBAL_CON / 4];
+	R[RDMA_GLOBAL_CON / 4] = v | (1u << 4);
+	for (i = 0; i < 2000; i++) {
+		v = R[RDMA_GLOBAL_CON / 4];
+		if ((v & 0x700) != 0x100)
+			break;
+		sleep_ms(1);
+	}
+	R[RDMA_GLOBAL_CON / 4] = v & ~(1u << 4);
+	for (i = 0; i < 2000; i++) {
+		v = R[RDMA_GLOBAL_CON / 4];
+		if ((v & 0x700) == 0x100)
+			break;
+		sleep_ms(1);
+	}
+
+	/* rdma_config(): ddp_rdma_ex.c:537-575. */
+	R[RDMA_SIZE_CON_0 / 4] = width;
+	R[RDMA_SIZE_CON_1 / 4] = height;
+	R[RDMA_MEM_CON / 4] = (bpp == 16) ? 0x00 : 0x20;
+	R[RDMA_SRC_PITCH / 4] = pitch;
+	R[RDMA_MEM_START_ADDR / 4] = addr;
+	R[RDMA_BG_CON_0 / 4] = 0;
+	R[RDMA_BG_CON_1 / 4] = 0;
+
+	/* Vendor rdma_set_ultra_l() GMC fields (ddp_rdma_ex.c:410-438).
+	 * The mainline 0x40402020 does NOT stick on this register: the
+	 * hardware drops bits 30 and 13 and reads back 0x00400020.  The
+	 * vendor 0x00c400a8 / 0x00a80070 / 0xff read back exactly, so use
+	 * those valid fields.
+	 *
+	 * The dynamic-UI stall points at memory latency, not the layer
+	 * format.  Use the vendor is_wrot_sram=1 layout: SRAM_SEL=1 and a
+	 * 2048-entry FIFO (0x880000a8, threshold 168) instead of the
+	 * 512-entry DRAM FIFO.  WROT is not used on this path, so RDMA0
+	 * can take the shared SRAM.  SODI high is the vendor value for
+	 * fifo_valid_size=2048 (1985). */
+	R[RDMA_GMC_SETTING_0 / 4] = 0x00c400a8;
+	R[RDMA_GMC_SETTING_1 / 4] = 0x00a80070;
+	R[RDMA_GMC_SETTING_2 / 4] = 0x000000ff;
+	R[RDMA_MEM_SLOW_CON / 4] = 0;		/* slow mode off */
+	if (use_sram) {
+		R[RDMA_FIFO_CON / 4] = 0x880000a8; /* SRAM 2048, preultra 168 */
+		R[RDMA_THRESHOLD_SODI / 4] =
+			mmsys_450 ? 0x07c1007c : 0x07dc007c;
+		R[RDMA_SRAM_SEL / 4] = 1;
+	} else {
+		R[RDMA_FIFO_CON / 4] = 0x82000166; /* DRAM 512, 70% */
+		R[RDMA_THRESHOLD_SODI / 4] =
+			mmsys_450 ? 0x01c1007c : 0x01dc007c;
+		R[RDMA_SRAM_SEL / 4] = 0;
+	}
+	R[RDMA_THRESHOLD_DVFS / 4] = 0x00a900a8;
+
+	/* No Linux handler: clear latched status and mask. */
+	R[RDMA_INT_STATUS / 4] = 0;
+	R[RDMA_INT_ENABLE / 4] = 0;
+
+	/* Memory mode + engine enable. */
+	R[RDMA_GLOBAL_CON / 4] = 3;
+}
+
+/* Safe, no-MMIO clock probe: read the kernel's clk_summary and log the
+ * display-related lines.  This tells us whether mm_sel is the vendor's
+ * 450 MHz assumption or a slower topckgen parent. */
+static unsigned char clkbuf[65536];
+
+static int clk_summary_load(void)
+{
+	int n;
+
+	sc3(SYS_mkdirat, AT_FDCWD, (long)"/sys/kernel/debug", 0755);
+	sc5(SYS_mount, (long)"debugfs", (long)"/sys/kernel/debug",
+	    (long)"debugfs", 0, 0);
+	n = read_all("/sys/kernel/debug/clk/clk_summary", clkbuf,
+		      (int)sizeof(clkbuf) - 1);
+	if (n > 0)
+		clkbuf[n] = 0;
+	return n;
+}
+
+/* First decimal run >= 100 MHz on the matching clk_summary line. */
+static unsigned int clk_rate_of(const char *name)
+{
+	int n = clk_summary_load();
+	int i, start;
+
+	if (n <= 0)
+		return 0;
+	for (i = 0; i < n; ) {
+		start = i;
+		while (i < n && clkbuf[i] != '\n')
+			i++;
+		if (i < n) {
+			clkbuf[i] = 0;
+			i++;
+		}
+		if (str_has((char *)clkbuf + start, name)) {
+			char *p = (char *)clkbuf + start;
+
+			while (*p) {
+				if (*p >= '0' && *p <= '9') {
+					unsigned int v = 0;
+					char *q = p;
+
+					while (*q >= '0' && *q <= '9') {
+						v = v * 10 +
+						    (unsigned int)(*q - '0');
+						q++;
+					}
+					if (v >= 100000000u)
+						return v;
+					p = q;
+				} else
+					p++;
+			}
+		}
+	}
+	return 0;
+}
+
+/* Try to move mm_sel to the 450 MHz IMGPLL parent through the clock
+ * framework (debugfs clk knobs, no MMIO).  If that does not yield a high
+ * rate, revert to syspll1_d2 and use the 325 MHz watermark profile. */
+static unsigned int disp_set_mmsys_clock(void)
+{
+	unsigned int rate;
+
+	rate = clk_rate_of("mm_sel");
+	klog_hex("nikel-clk: mm_sel before=", rate);
+	if (rate >= 400000000u)
+		return rate;
+
+	write_str("/sys/kernel/debug/clk/imgpll_ck/clk_prepare_enable", "1");
+	write_str("/sys/kernel/debug/clk/mm_sel/clk_parent", "imgpll_ck");
+	rate = clk_rate_of("mm_sel");
+	klog_hex("nikel-clk: mm_sel after imgpll=", rate);
+	if (rate >= 400000000u)
+		return rate;
+
+	write_str("/sys/kernel/debug/clk/mm_sel/clk_parent", "syspll1_d2");
+	rate = clk_rate_of("mm_sel");
+	klog_hex("nikel-clk: mm_sel reverted=", rate);
+	return rate;
+}
+
+static void disp_log_clocks(void)
+{
+	int n = clk_summary_load();
+	int i, start;
+
+	if (n <= 0) {
+		klog_hex("nikel-clk: clk_summary rc=", (unsigned int)n);
+		return;
+	}
+	for (i = 0; i < n; ) {
+		start = i;
+		while (i < n && clkbuf[i] != '\n')
+			i++;
+		if (i < n) {
+			clkbuf[i] = 0;
+			i++;
+		}
+		if (str_has((char *)clkbuf + start, "mm_sel") ||
+		    str_has((char *)clkbuf + start, "imgpll") ||
+		    str_has((char *)clkbuf + start, "syspll1_d2") ||
+		    str_has((char *)clkbuf + start, "univpll1_d2") ||
+		    str_has((char *)clkbuf + start, "dsi0") ||
+		    str_has((char *)clkbuf + start, "mipi"))
+			klogs((char *)clkbuf + start, "\n");
+	}
+}
+
+static void disp_regs_dump(void)
+{
+	volatile unsigned int *M = map_phys(NIKEL_MMSYS_BASE);
+	volatile unsigned int *R = map_phys(NIKEL_RDMA0_BASE);
+	volatile unsigned int *D = map_phys(NIKEL_DSI0_BASE);
+	volatile unsigned int *T = map_phys(NIKEL_MIPITX_BASE);
+
+	if (!M || !R || !D || !T) {
+		klog_hex("nikel-disp: dump map M=", (unsigned int)(unsigned long)M);
+		klog_hex("nikel-disp: dump map R=", (unsigned int)(unsigned long)R);
+		klog_hex("nikel-disp: dump map D=", (unsigned int)(unsigned long)D);
+		klog_hex("nikel-disp: dump map T=", (unsigned int)(unsigned long)T);
+		return;
+	}
+	klog_hex("nikel-disp: mmsys+090=", M[0x090 / 4]);
+	klog_hex("nikel-disp: mmsys+098=", M[0x098 / 4]);
+	klog_hex("nikel-disp: mmsys+0a0=", M[0x0a0 / 4]);
+	klog_hex("nikel-disp: rdma_con=", R[RDMA_GLOBAL_CON / 4]);
+	klog_hex("nikel-disp: rdma_size0=", R[RDMA_SIZE_CON_0 / 4]);
+	klog_hex("nikel-disp: rdma_size1=", R[RDMA_SIZE_CON_1 / 4]);
+	klog_hex("nikel-disp: rdma_memcon=", R[RDMA_MEM_CON / 4]);
+	klog_hex("nikel-disp: rdma_pitch=", R[RDMA_SRC_PITCH / 4]);
+	klog_hex("nikel-disp: rdma_gmc0=", R[RDMA_GMC_SETTING_0 / 4]);
+	klog_hex("nikel-disp: rdma_gmc1=", R[RDMA_GMC_SETTING_1 / 4]);
+	klog_hex("nikel-disp: rdma_gmc2=", R[RDMA_GMC_SETTING_2 / 4]);
+	klog_hex("nikel-disp: rdma_fifo=", R[RDMA_FIFO_CON / 4]);
+	klog_hex("nikel-disp: rdma_inten=", R[RDMA_INT_ENABLE / 4]);
+	klog_hex("nikel-disp: rdma_intsta=", R[RDMA_INT_STATUS / 4]);
+	klog_hex("nikel-disp: rdma_mem=", R[RDMA_MEM_START_ADDR / 4]);
+	klog_hex("nikel-disp: rdma_out_line=", R[RDMA_OUT_LINE_CNT / 4]);
+	klog_hex("nikel-disp: dsi_start=", D[DSI_START / 4]);
+	klog_hex("nikel-disp: dsi_mode=", D[DSI_MODE_CTRL / 4]);
+	klog_hex("nikel-disp: dsi_intsta=", D[DSI_INTSTA / 4]);
+	klog_hex("nikel-disp: dsi_lccon=", D[DSI_PHY_LCCON / 4]);
+	klog_hex("nikel-disp: mipi_tx+00=", T[0x000 / 4]);
+	klog_hex("nikel-disp: mipi_tx+04=", T[0x004 / 4]);
+}
+
 static void disp_start(void)
 {
-	long fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/mem", O_RDWR, 0);
-	long m, r;
-	volatile unsigned int *M, *R;
+	struct nikel_fb_mode m;
+	unsigned int addr = (unsigned int)NIKEL_FB_PA;
+	unsigned int width = 1080, height = 1920, pitch = 4320, bpp = 32;
+	unsigned int mmsys_rate;
+	int mmsys_450;
+	volatile unsigned int *M = map_phys(NIKEL_MMSYS_BASE);
+	volatile unsigned int *R = map_phys(NIKEL_RDMA0_BASE);
+	volatile unsigned int *D = map_phys(NIKEL_DSI0_BASE);
 
-	if (fd < 0) {
-		klog_hex("nikel-disp: start open rc=", (unsigned int)fd);
+	/* Program RDMA for the buffer /dev/fb0 actually exposes.  The
+	 * composer opens the same node; hard-coding the DT address hides a
+	 * mismatch between the scan-out buffer and the composed UI. */
+	if (fb_get_mode(&m) == 0) {
+		addr = (unsigned int)m.smem_start;
+		width = m.width;
+		height = m.height;
+		pitch = m.pitch;
+		bpp = m.bpp;
+		klog_hex("nikel-disp: fb smem_start=", (unsigned int)m.smem_start);
+		klog_hex("nikel-disp: fb smem_hi=",
+			 (unsigned int)(m.smem_start >> 32));
+		klog_hex("nikel-disp: fb smem_len=", m.smem_len);
+		klog_hex("nikel-disp: fb line_length=", m.pitch);
+		klog_hex("nikel-disp: fb xres=", m.width);
+		klog_hex("nikel-disp: fb yres=", m.height);
+		klog_hex("nikel-disp: fb bpp=", m.bpp);
+		klog_hex("nikel-disp: fb xoffset=", m.xoffset);
+		klog_hex("nikel-disp: fb yoffset=", m.yoffset);
+	} else {
+		klog("nikel-disp: fb0 ioctl failed, using 0x5e605000\n");
+	}
+
+	if (!M || !R) {
+		klog_hex("nikel-disp: start map M=", (unsigned int)(unsigned long)M);
+		klog_hex("nikel-disp: start map R=", (unsigned int)(unsigned long)R);
 		return;
 	}
-	m = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x14000000);
-	r = sc6(SYS_mmap, 0, 0x1000, PROT_RW, MAP_SHARED, fd, 0x1400f000);
-	if (m < 0 || r < 0) {
-		klog_hex("nikel-disp: start mmap m=", (unsigned int)m);
-		klog_hex("nikel-disp: start mmap r=", (unsigned int)r);
-		sc1(SYS_close, fd);
-		return;
-	}
-	M = (volatile unsigned int *)m;
-	R = (volatile unsigned int *)r;
 
-	/* routes: DSI0 gets RDMA0; RDMA0 outputs to DSI0; OVL0 -> RDMA0 */
+	/* ddp_path.c:228-241: DSI0_SEL_IN=RDMA0, RDMA0_SOUT=DSI0. */
 	M[0x07c / 4] = 2;
 	M[0x090 / 4] = 2;
 	M[0x098 / 4] = 1;
 
-	/* RDMA0: RGBA8888 (a8r8g8b8 memory), 1080x1920, pitch 4320 */
-	R[0x024 / 4] = 0x20;
-	R[0x02c / 4] = 4320;
-	R[0x014 / 4] = 1080;
-	R[0x018 / 4] = 1920;
-	R[0x0f00 / 4] = 0x5e605000;
-	R[0x040 / 4] = 0x82000166;
-	R[0x010 / 4] = 3;
-	klog("nikel-disp: RDMA0 -> DSI0 started\n");
+	/* Prefer the vendor 450 MHz mm_sel parent; if the clock framework
+	 * cannot provide it, keep 325 MHz and scale the SODI watermark. */
+	mmsys_rate = disp_set_mmsys_clock();
+	mmsys_450 = (mmsys_rate >= 400000000u);
+	klog_hex("nikel-disp: mmsys_450=", (unsigned int)mmsys_450);
+	klog_hex("nikel-disp: mmsys_rate=", mmsys_rate);
+
+	disp_rdma_program(R, addr, width, height, pitch, bpp, 1, mmsys_450);
+
+	/* The shared-SRAM FIFO is a hypothesis.  Verify it actually advances
+	 * at first stage (reads here are safe); otherwise fall back to the
+	 * DRAM FIFO so the green diagnostic still displays. */
+	{
+		unsigned int line_a = R[RDMA_OUT_LINE_CNT / 4];
+		unsigned int line_b;
+
+		sleep_ms(100);
+		line_b = R[RDMA_OUT_LINE_CNT / 4];
+		if (line_a == line_b) {
+			klog("nikel-disp: SRAM FIFO no progress; using 512 DRAM FIFO\n");
+			disp_rdma_program(R, addr, width, height, pitch, bpp, 0,
+					  mmsys_450);
+		} else {
+			klog("nikel-disp: SRAM FIFO advancing\n");
+		}
+	}
+
+	if (D) {
+		/* DSI0 is already live in SYNC_PULSE video mode; only mask
+		 * the interrupts (no Linux handler) and clear VM_CMD_DONE. */
+		D[DSI_INTEN / 4] = 0;
+		D[DSI_INTSTA / 4] &= ~(1u << 5);
+		if (!(D[DSI_START / 4] & 1u)) {
+			unsigned int s = D[DSI_START / 4];
+			D[DSI_START / 4] = s & ~1u;
+			D[DSI_START / 4] = s | 1u;
+		}
+		if ((D[DSI_MODE_CTRL / 4] & 0x3u) != 1u)
+			D[DSI_MODE_CTRL / 4] =
+				(D[DSI_MODE_CTRL / 4] & ~0x3u) | 1u;
+		if (!(D[DSI_PHY_LCCON / 4] & 1u))
+			D[DSI_PHY_LCCON / 4] |= 1u;
+
+		/* Panel wake, exactly the tail of the vendor init table:
+		 * 0x11, 120 ms, 0x29, 20 ms, then 0x51 brightness
+		 * (nt35532_fhd_boe_vdo_lcm.c:783-788,1593-1615). */
+		disp_dsi_vm_write(D, 0x11, 0);
+		sleep_ms(120);
+		disp_dsi_vm_write(D, 0x29, 0);
+		sleep_ms(20);
+		disp_dsi_vm_write(D, 0x51, 200);
+	}
+	klog("nikel-disp: RDMA0 -> DSI0 programmed (vendor GMC 0x00c400a8, SRAM FIFO 0x880000a8)\n");
+}
+
+
+static void fb_fill(unsigned int colour)
+{
+	long fd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/fb0", O_RDWR, 0);
+	long p;
+	int i;
+
+	if (fd < 0) {
+		klog_hex("nikel-fb: fill open rc=", (unsigned int)fd);
+		return;
+	}
+	p = sc6(SYS_mmap, 0, 1080 * 1920 * 4, PROT_RW, MAP_SHARED, fd, 0);
+	if (p < 0) {
+		klog_hex("nikel-fb: fill mmap rc=", (unsigned int)p);
+		sc1(SYS_close, fd);
+		return;
+	}
+	for (i = 0; i < 1080 * 1920; i++)
+		((unsigned int *)p)[i] = colour;
+	klog("nikel-fb: visible buffer filled (test colour)\n");
 	sc1(SYS_close, fd);
 }
 
@@ -3511,7 +4063,6 @@ static void touch_power_on(void)
 			"/lib/modules/nikel_keypad.ko",
 			"/lib/modules/nikel_pwrkey.ko",
 			"/lib/modules/nikel_leds.ko",
-			"/lib/modules/nikel_backlight.ko",
 			"/lib/modules/nikel_flashlight.ko",
 			"/lib/modules/nikel_vibrator.ko",
 			"/lib/modules/nikel_consys_stp.ko",
@@ -3592,25 +4143,31 @@ void _start(void)
 		klog_hex("nikel-init: properties tmpfs rc=", (unsigned int)pr);
 	}
 
-	klog("nikel-init: USERSPACE_REACHED kernel=6.6\n");
+	/* Stop mtk-wdt before the long eMMC polls (31 s timeout). */
+	watchdog_disable();
+	write_str("/proc/sys/kernel/hung_task_panic", "0");
 
-	/* the card rescan is asynchronous: give it up to 12 s */
-	for (i = 0; i < 24; i++) {
-		if (have("/dev/mmcblk0"))
-			break;
-		sleep_ms(500);
-	}
+	klog("nikel-init: USERSPACE_REACHED kernel=6.6\n");
+	boot_failsafe_arm(180000);
+
+	/* Bounded wait, then force a fresh msdc0 probe if the single
+	 * non-removable scan failed (see mmc_wait_rescan()). */
+	mmc_wait_rescan();
+
+	/* From here on Android owns the eMMC; no host rebind is allowed. */
+	android_handoff = 1;
 
 	if (have("/dev/mmcblk0"))
 		klog("nikel-init: mmcblk0 present\n");
 	else
-		klog("nikel-init: mmcblk0 MISSING after 12s\n");
+		klog("nikel-init: mmcblk0 MISSING after retries\n");
 
-	/* partition scan needs block reads at the initial clock: give it time */
-	for (i = 0; i < 60; i++) {
-		if (have("/dev/mmcblk0p28"))
-			break;
-		sleep_ms(500);
+	if (have("/dev/mmcblk0")) {
+		for (i = 0; i < 24; i++) {
+			if (have("/dev/mmcblk0p28"))
+				break;
+			sleep_ms(500);
+		}
 	}
 
 	if (have("/dev/mmcblk0p28"))
@@ -3620,10 +4177,20 @@ void _start(void)
 
 	if (have("/dev/fb0"))
 	{
+		int mrc;
+
 		klog("nikel-init: fb0 present\n");
 		fb_test();
 		disp_start();
+		/* Solid green so a working scan-out is unmistakable;
+		 * Android overwrites fb0 once userspace paints. */
+		fb_fill(0xff00ff00);
 		disp_regs_dump();
+		disp_log_clocks();
+		/* DSI + GPIO50 only; load while the display block is live. */
+		mrc = load_module("/lib/modules/nikel_backlight.ko");
+		klog_hex("/lib/modules/nikel_backlight.ko",
+			 (unsigned int)-mrc);
 	} else
 		klog("nikel-init: fb0 MISSING\n");
 
@@ -3632,23 +4199,8 @@ void _start(void)
 	/* bring the two A72s online first, so the persistent log shows 0-9 */
 	a72_experiment();
 
-	/* The MT6797 boot watchdog fires after 31 s and cannot be petted by
-	 * userspace until init starts watchdogd, which is after
-	 * apexd-bootstrap.  nowayout=0, so stop it here and let watchdogd
-	 * re-arm it in second stage. */
-	{
-		long wfd = sc4(SYS_openat, AT_FDCWD, (long)"/dev/watchdog",
-			       O_WRONLY, 0);
-
-		if (wfd >= 0) {
-			sc3(SYS_write, wfd, (long)"V", 1);
-			sc1(SYS_close, wfd);
-			klog("nikel-init: watchdog stopped for first stage\n");
-		} else {
-			klog_hex("nikel-init: watchdog open rc=",
-				 (unsigned int)wfd);
-		}
-	}
+	/* Late fallback; normally a no-op. */
+	watchdog_disable();
 
 	/* bring up modules/USB console, then hand off to the GSI if present */
 	usb_stage();
@@ -3657,6 +4209,7 @@ void _start(void)
 	 * power/reset it and load the polled input driver only now. */
 	touch_power_on();
 
+	boot_failsafe_cancel();
 	dev_links();
 	dev_dm();
 	console_handoff();

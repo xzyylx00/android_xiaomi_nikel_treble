@@ -22,6 +22,17 @@
 # did not fire).  nikel_usbbind repeats the sequence from userspace as a
 # fallback if that trigger does not run.
 
+# Keep the cached-app freezer from wedging system_server at boot.  This file
+# is imported directly by the GSI's init.rc, so defining and starting the
+# guard here puts it on the early "on init" trigger, before zygote starts
+# system_server.  The service is oneshot and uses the script's own lock, so
+# it remains idempotent if it is also referenced from a late vendor rc.
+service nikel_freezer_guard /system/bin/sh /vendor/bin/nikel-freezer-guard.sh
+    user root
+    group root system
+    oneshot
+    disabled
+
 on early-init
     # Must run before zygote-start: the GSI leaves dalvik.vm.* unset.
     setprop dalvik.vm.heapsize 512m
@@ -33,6 +44,8 @@ on early-init
     setprop ro.config.low_ram false
 
 on init
+    # First: unfreeze system_server before any other init work can block.
+    start nikel_freezer_guard
     write /dev/kmsg NIKEL_USB_1
     mkdir /data/misc/adb 02750 system shell
     mkdir /dev/usb-ffs 0770 shell shell
