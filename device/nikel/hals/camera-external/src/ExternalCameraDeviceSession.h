@@ -272,6 +272,12 @@ class ExternalCameraDeviceSession : public BnCameraDeviceSession, public OutputT
     std::unique_ptr<V4L2Frame> dequeueV4l2FrameLocked(
             /*out*/ nsecs_t* shutterTs);  // Called with mLock held
 
+    // nikel: poll the V4L2 fd so a stalled sensor (STREAMON succeeds but no
+    // frames arrive) cannot park the caller inside a blocking VIDIOC_DQBUF
+    // forever while mLock is held.  Returns 0 when a frame is ready, -1 on
+    // timeout or fd error.
+    int waitForV4l2FrameReady(int timeoutMs);
+
     void enqueueV4l2Frame(const std::shared_ptr<V4L2Frame>&);
 
     // Check if input Stream is one of supported stream setting on this device

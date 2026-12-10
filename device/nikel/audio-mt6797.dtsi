@@ -1,0 +1,115 @@
+/*
+ * Mainline 6.6 ASoC nodes for MT6797 (Helio X20) + MT6351 codec on nikel.
+ *
+ * WARNING (2026-12-09): this v2 fragment adds a second syscon@10006000 /
+ * power-controller and AUDIO power-domain 4.  It panics any kernel whose
+ * MT6797 pm-domain table has AUDIO with caps=0 (the v2 audio Image
+ * 32fa1900…): mtk-pm-domains calls scpsys_power_on() before assigning
+ * pd->genpd.name, then __pi_strcmp(NULL, "mfg") faults.  Use
+ * audio-mt6797-v3.dtsi for the p21/camera DTB; the v3 fragment drops the
+ * duplicate provider and domain 4 (see handoff/2026-12-09-audio-v3).
+ *
+ * The live (3.18-derived) DTB only carries the vendor "mediatek,audio" /
+ * "mt_soc_*" nodes, which no 6.6 driver binds.  The 6.6 tree does carry the
+ * mainline drivers:
+ *   sound/soc/mediatek/mt6797/{mt6797-afe-pcm,mt6797-mt6351}.c
+ *   sound/soc/codecs/mt6351.c
+ * so this fragment wires those nodes onto the existing clock/PMIC providers.
+ *
+ * Usage:
+ *   - base DTB (new p21 mini image):  /include/ "audio-mt6797.dtsi"
+ *   - cpp-processed DTS (camera DTB): #include "audio-mt6797.dtsi"
+ *   - OF overlay (p21 untouched):     compile as an overlay with the same
+ *                                     numeric phandles (see docs)
+ *
+ * Clock IDs are the 6.6 dt-bindings values (include/dt-bindings/clock/
+ * mt6797-clk.h):
+ *   CLK_INFRA_AUDIO=50, CLK_INFRA_AUDIO_26M=77,
+ *   CLK_INFRA_AUDIO_26M_PAD_TOP=78, CLK_TOP_MUX_AUDIO=20,
+ *   CLK_TOP_MUX_AUD_INTBUS=21, CLK_TOP_SYSPLL3_D4=48,
+ *   CLK_TOP_SYSPLL1_D4=38.
+ *
+ * power-domains is intentionally omitted for the first bring-up: the only
+ * 6.6 MT6797 AUDIO power-domain provider is the legacy mtk-scpsys driver
+ * (CONFIG_MTK_SCPSYS, currently off) and the live scpsys node is a 3.18
+ * clock provider.  The kernel cmdline already carries pd_ignore_unused.
+ * If the AFE probe reports -ETIMEDOUT/-EIO on register access, power the
+ * AUDIO PD with the raw SPM sequence (SPM+0x314, status BIT(24)) or enable
+ * the legacy scpsys provider with a correct power-controller node.
+ */
+
+&{/soc} {
+	/*
+	 * MT6797 SPM / SCPSYS.  The child power-controller is bound by
+	 * drivers/pmdomain/mediatek/mtk-pm-domains.c (mt6797 data).  The
+	 * "mediatek,mt6797-spm" first compatible is intentionally not the
+	 * legacy "mediatek,mt6797-scpsys" (CONFIG_MTK_SCPSYS is off); the
+	 * syscon/simple-mfd compatibles provide the SPM regmap and populate
+	 * the child.
+	 */
+	spm: syscon@10006000 {
+		compatible = "mediatek,mt6797-spm", "syscon", "simple-mfd";
+		reg = <0x10006000 0x1000>;
+
+		audio_pd: power-controller {
+			compatible = "mediatek,mt6797-power-controller";
+			#address-cells = <0x01>;
+			#size-cells = <0x00>;
+			#power-domain-cells = <0x01>;
+
+			power-domain@4 {	/* MT6797_POWER_DOMAIN_AUDIO */
+				reg = <0x04>;
+				#power-domain-cells = <0x00>;
+			};
+		};
+	};
+
+	afe: mt6797-afe@11220000 {
+		compatible = "mediatek,mt6797-audio";
+		reg = <0x11220000 0x1000>;	/* AFE_MAX_REGISTER = 0x084c */
+		/*
+		 * AFE IRQ is level-low.  Route it through the MT6797 sysirq
+		 * (intpol-controller@10220620) so the sysirq driver applies the
+		 * polarity; do NOT force IRQF_TRIGGER_HIGH.  The camera nodes
+		 * use the same route.
+		 */
+		interrupt-parent = <&nikelsysirq>;
+		interrupts = <0x00 0x97 0x08>;	/* SPI 151, level low */
+		power-domains = <&audio_pd 0x04>;
+		clocks = <&infracfg 50>,	/* infra_sys_audio_clk */
+			 <&infracfg 77>,	/* infra_sys_audio_26m */
+			 <&infracfg 78>,	/* mtkaif_26m_clk */
+			 <&topckgen 20>,	/* top_mux_audio */
+			 <&topckgen 21>,	/* top_mux_aud_intbus */
+			 <&topckgen 48>,	/* top_sys_pll3_d4 */
+			 <&topckgen 38>,	/* top_sys_pll1_d4 */
+			 <&clk26m>;		/* top_clk26m_clk */
+		clock-names = "infra_sys_audio_clk",
+			      "infra_sys_audio_26m",
+			      "mtkaif_26m_clk",
+			      "top_mux_audio",
+			      "top_mux_aud_intbus",
+			      "top_sys_pll3_d4",
+			      "top_sys_pll1_d4",
+			      "top_clk26m_clk";
+	};
+};
+
+/*
+ * The codec must be a direct child of the PMIC wrapper so the codec driver's
+ * dev_get_regmap(dev->parent) finds the pwrap 16-bit regmap.  It is appended
+ * after "pmic" so pwrap_probe()'s np->child (the first child) stays the PMIC.
+ */
+&{/soc/pwrap@1000d000} {
+	mt6351_snd: mt6351-sound {
+		compatible = "mediatek,mt6351-sound";
+	};
+};
+
+/ {
+	sound {
+		compatible = "mediatek,mt6797-mt6351-sound";
+		mediatek,platform = <&afe>;
+		mediatek,audio-codec = <&mt6351_snd>;
+	};
+};

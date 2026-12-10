@@ -1,0 +1,15 @@
+# nikel: give vold/zygote a writable storage tree in their mount namespace.
+# Without this, vold cannot mount the FUSE emulated volume, MediaStore has no
+# external_primary, and photos/videos cannot be saved.
+service nikel_storage_ns /system/bin/sh /vendor/bin/nikel-storage-ns.sh
+    class core
+    user root
+    group root system
+    oneshot
+    disabled
+
+on property:init.svc.vold=running
+    start nikel_storage_ns
+
+on post-fs-data
+    start nikel_storage_ns

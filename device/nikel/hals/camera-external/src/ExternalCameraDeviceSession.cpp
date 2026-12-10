@@ -36,9 +36,11 @@
 #include <convert.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
+#include <poll.h>
 #include <sync/sync.h>
 #include <unistd.h>
 #include <utils/Trace.h>
+#include <algorithm>
 #include <deque>
 #include <vector>
 
@@ -63,6 +65,11 @@ const int kBadFramesAfterStreamOn = 1;  // drop x frames after streamOn to get r
 constexpr int MAX_RETRY = 15;  // Allow retry some ioctl failures a few times to account for some
                                // webcam showing temporarily ioctl failures.
 constexpr int IOCTL_RETRY_SLEEP_US = 33000;  // 33ms * MAX_RETRY = 0.5 seconds
+
+// nikel: upper bound for waiting on a V4L2 frame before VIDIOC_DQBUF.  Well
+// above a 30fps frame period, short enough that a dead sensor does not wedge
+// the session (and mLock) forever.
+constexpr int kV4l2DequeueTimeoutMs = 1000;
 
 // Constants for tryLock during dumpstate
 static constexpr int kDumpLockRetries = 50;
@@ -1358,11 +1365,25 @@ int ExternalCameraDeviceSession::configureV4l2StreamLocked(const SupportedV4L2Fo
     }
 
     uint32_t v4lBufferCount = (fps >= kDefaultFps) ? mCfg.numVideoBuffers : mCfg.numStillBuffers;
-
-    // Double the max lag in theory.
-    mMaxLagNs = v4lBufferCount * 1000000000LL * 2 / fps;
-    ALOGI("%s: set mMaxLagNs to %" PRIu64 " ns, v4lBufferCount %u", __FUNCTION__, mMaxLagNs,
-          v4lBufferCount);
+    // nikel: the seninf VB2 queue draws from a small (32 MB), fragmented CMA
+    // pool.  A 2104x1560 YUYV frame is ~6.26 MB, so four of them (~25 MB)
+    // cannot be allocated once the pool is fragmented; asking for the still
+    // buffer count up front avoids a failed REQBUFS and the CMA churn of the
+    // allocations that would not fit anyway.  Only the largest supported
+    // format is clamped.
+    uint32_t maxFormatPixels = 0;
+    for (const auto& f : mSupportedFormats) {
+        maxFormatPixels = std::max(maxFormatPixels,
+                                   static_cast<uint32_t>(f.width) * static_cast<uint32_t>(f.height));
+    }
+    if (static_cast<uint32_t>(v4l2Fmt.width) * static_cast<uint32_t>(v4l2Fmt.height) >=
+                maxFormatPixels &&
+        v4lBufferCount > mCfg.numStillBuffers) {
+        ALOGI("%s: %dx%d (%u bytes/frame) is the largest format; requesting %u buffers "
+              "instead of %u to fit CMA", __FUNCTION__, v4l2Fmt.width, v4l2Fmt.height,
+              bufferSize, mCfg.numStillBuffers, v4lBufferCount);
+        v4lBufferCount = mCfg.numStillBuffers;
+    }
 
     // VIDIOC_REQBUFS: create buffers
     v4l2_requestbuffers req_buffers{};
@@ -1383,12 +1404,23 @@ int ExternalCameraDeviceSession::configureV4l2StreamLocked(const SupportedV4L2Fo
         return -errno;
     }
 
-    // Driver can indeed return more buffer if it needs more to operate
-    if (req_buffers.count < v4lBufferCount) {
-        ALOGE("%s: VIDIOC_REQBUFS expected %d buffers, got %d instead", __FUNCTION__,
-              v4lBufferCount, req_buffers.count);
+    // A CMA shortfall is not fatal: the driver returns what it could allocate
+    // and we run with that.  Only zero buffers makes streaming impossible.
+    if (req_buffers.count == 0) {
+        ALOGE("%s: VIDIOC_REQBUFS returned no buffers", __FUNCTION__);
         return NO_MEMORY;
     }
+    // Driver can indeed return more buffer if it needs more to operate.
+    if (req_buffers.count < v4lBufferCount) {
+        ALOGW("%s: VIDIOC_REQBUFS asked for %u buffers, got %u instead; continuing with %u",
+              __FUNCTION__, v4lBufferCount, req_buffers.count, req_buffers.count);
+        v4lBufferCount = req_buffers.count;
+    }
+
+    // Double the max lag in theory, using the count we actually got.
+    mMaxLagNs = v4lBufferCount * 1000000000LL * 2 / fps;
+    ALOGI("%s: set mMaxLagNs to %" PRIu64 " ns, v4lBufferCount %u", __FUNCTION__, mMaxLagNs,
+          v4lBufferCount);
 
     // VIDIOC_QUERYBUF:  get buffer offset in the V4L2 fd
     // VIDIOC_QBUF: send buffer to driver
@@ -1435,6 +1467,13 @@ int ExternalCameraDeviceSession::configureV4l2StreamLocked(const SupportedV4L2Fo
         v4l2_buffer buffer{};
         buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buffer.memory = V4L2_MEMORY_MMAP;
+        // nikel: a sensor that STREAMONs but never delivers a frame must not
+        // hang configureStreams() with mLock held.
+        if (waitForV4l2FrameReady(kV4l2DequeueTimeoutMs) != 0) {
+            ALOGE("%s: no frame after streamOn, dropping to streamOff", __FUNCTION__);
+            v4l2StreamOffLocked();
+            return -ETIMEDOUT;
+        }
         if (TEMP_FAILURE_RETRY(ioctl(mV4l2Fd.get(), VIDIOC_DQBUF, &buffer)) < 0) {
             ALOGE("%s: DQBUF fails: %s", __FUNCTION__, strerror(errno));
             return -errno;
@@ -1450,6 +1489,30 @@ int ExternalCameraDeviceSession::configureV4l2StreamLocked(const SupportedV4L2Fo
     mV4l2StreamingFmt = v4l2Fmt;
     mV4l2Streaming = true;
     return OK;
+}
+
+int ExternalCameraDeviceSession::waitForV4l2FrameReady(int timeoutMs) {
+    ATRACE_CALL();
+    struct pollfd pfd{};
+    pfd.fd = mV4l2Fd.get();
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int rc;
+    do {
+        rc = poll(&pfd, 1, timeoutMs);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0) {
+        return -1;
+    }
+    if (rc < 0) {
+        ALOGE("%s: poll failed: %s", __FUNCTION__, strerror(errno));
+        return -1;
+    }
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        ALOGE("%s: V4L2 fd error, revents 0x%x", __FUNCTION__, pfd.revents);
+        return -1;
+    }
+    return 0;
 }
 
 std::unique_ptr<V4L2Frame> ExternalCameraDeviceSession::dequeueV4l2FrameLocked(nsecs_t* shutterTs) {
@@ -1473,6 +1536,14 @@ std::unique_ptr<V4L2Frame> ExternalCameraDeviceSession::dequeueV4l2FrameLocked(n
     uint64_t lagNs = 0;
     v4l2_buffer buffer{};
     do {
+        // nikel: bound the wait.  A stalled sensor leaves VIDIOC_DQBUF blocked
+        // forever; poll() turns that into a timeout so processOneCaptureRequest
+        // can return INTERNAL_ERROR and the teardown path can run.
+        if (waitForV4l2FrameReady(kV4l2DequeueTimeoutMs) != 0) {
+            ALOGE("%s: no V4L2 frame within %d ms, giving up", __FUNCTION__,
+                  kV4l2DequeueTimeoutMs);
+            return ret;
+        }
         ATRACE_BEGIN("VIDIOC_DQBUF");
         buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buffer.memory = V4L2_MEMORY_MMAP;
@@ -1558,7 +1629,11 @@ void ExternalCameraDeviceSession::enqueueV4l2Frame(const std::shared_ptr<V4L2Fra
 
     {
         std::lock_guard<std::mutex> lk(mV4l2BufferLock);
-        mNumDequeuedV4l2Buffers--;
+        // nikel: teardown force-resets the counter; don't underflow it if a
+        // frame that was inflight at STREAMOFF is enqueued afterwards.
+        if (mNumDequeuedV4l2Buffers > 0) {
+            mNumDequeuedV4l2Buffers--;
+        }
     }
     mV4L2BufferReturned.notify_one();
 }
@@ -1658,6 +1733,9 @@ void ExternalCameraDeviceSession::closeImpl() {
         }
         v4l2StreamOffLocked();
         ALOGV("%s: closing V4L2 camera FD %d", __FUNCTION__, mV4l2Fd.get());
+        // nikel: close the fd even when STREAMOFF/REQBUFS failed, otherwise a
+        // wedged sensor leaks the node (later opens fail with "Too many other
+        // clients connecting").
         mV4l2Fd.reset();
         mClosed = true;
     }
@@ -1682,17 +1760,23 @@ int ExternalCameraDeviceSession::v4l2StreamOffLocked() {
     {
         std::lock_guard<std::mutex> lk(mV4l2BufferLock);
         if (mNumDequeuedV4l2Buffers != 0) {
-            ALOGE("%s: there are %zu inflight V4L buffers", __FUNCTION__, mNumDequeuedV4l2Buffers);
-            return -1;
+            // nikel: a wedged stream can leave frames checked out forever.
+            // Tear the stream down anyway instead of leaking the fd, CMA and
+            // fences; the pending V4L2Frame objects will fail their QBUF.
+            ALOGW("%s: there are %zu inflight V4L buffers, forcing streamOff", __FUNCTION__,
+                  mNumDequeuedV4l2Buffers);
+            mNumDequeuedV4l2Buffers = 0;
         }
     }
     mV4L2BufferCount = 0;
 
+    int ret = OK;
     // VIDIOC_STREAMOFF
     v4l2_buf_type capture_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (TEMP_FAILURE_RETRY(ioctl(mV4l2Fd.get(), VIDIOC_STREAMOFF, &capture_type)) < 0) {
         ALOGE("%s: STREAMOFF failed: %s", __FUNCTION__, strerror(errno));
-        return -errno;
+        ret = -errno;
+        // Fall through: still release the queue so the fd can be closed.
     }
 
     // VIDIOC_REQBUFS: clear buffers
@@ -1702,11 +1786,13 @@ int ExternalCameraDeviceSession::v4l2StreamOffLocked() {
     req_buffers.count = 0;
     if (TEMP_FAILURE_RETRY(ioctl(mV4l2Fd.get(), VIDIOC_REQBUFS, &req_buffers)) < 0) {
         ALOGE("%s: REQBUFS failed: %s", __FUNCTION__, strerror(errno));
-        return -errno;
+        if (ret == OK) {
+            ret = -errno;
+        }
     }
 
     mV4l2Streaming = false;
-    return OK;
+    return ret;
 }
 
 int ExternalCameraDeviceSession::setV4l2FpsLocked(double fps) {

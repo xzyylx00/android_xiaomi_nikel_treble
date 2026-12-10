@@ -1,0 +1,62 @@
+# MT6797 mainline 6.6 ASoC bring-up (AFE + MT6351 codec + machine).
+#
+# The modules live on the cust audio payload (p26) next to the HIDL audio
+# service.  They must be loaded after mtk-pmic-wrap.ko: the MT6351 codec's
+# dev_get_regmap(dev->parent) uses the pwrap regmap.
+#
+# AUDIO IS OFF BY DEFAULT.  The current goldfish/ranchu HAL binary in the p26
+# payload is not null-safe: on the first playback it dereferences the missing
+# "Master Playback Volume" control and can kill audioserver.  Enable only
+# after the patched HAL (AOSP/device/generic/goldfish/audio, see
+# docs/AUDIO-BRINGUP-2026-12-09.md) is installed:
+#
+#   adb shell setprop persist.nikel.audio.enable 1
+#   adb shell setprop ctl.restart audioserver
+#
+# The property is persistent, so the modules also load on the next boot.
+on property:persist.nikel.audio.enable=1
+    # The vendor init.mt6797.rc mounts p26 in its own late-init block.  Mount
+    # it here too so the module load does not depend on rc parse order; a
+    # second mount of an already-mounted p26 fails harmlessly.
+    mkdir /mnt/cust 0755 root root
+    mount ext4 /dev/block/mmcblk0p26 /mnt/cust ro
+
+    insmod /mnt/cust/audio/lib/modules/snd-soc-mtk-common.ko
+    insmod /mnt/cust/audio/lib/modules/snd-soc-mt6351.ko
+    insmod /mnt/cust/audio/lib/modules/snd-soc-mt6797-afe.ko
+    insmod /mnt/cust/audio/lib/modules/mt6797-mt6351.ko
+
+    # Default routes: the nikel loudspeaker is an AW8736 behind LINEOUT L,
+    # enabled by GPIO71 (the full machine module's "Speaker" widget pulses
+    # it).  HPL/HPR are the headphone buffers and stay Open for speaker.
+    # The HAL switches to "Audio Playback" on HPL/HPR for the jack.
+    #
+    # The five AFE interconnect switches are volatile: DAPM and a module
+    # reload clear them.  Set them here for the direct tinyplay/tinycap
+    # bring-up path; the HAL re-applies them on every stream open too.
+    # MT6351 gains are 0..0x12 (PGA 0..4); tinymix takes raw values.
+    exec - root root -- /system/bin/tinymix "LOL Mux" "Playback"
+    exec - root root -- /system/bin/tinymix "HPL Mux" "Open"
+    exec - root root -- /system/bin/tinymix "HPR Mux" "Open"
+    exec - root root -- /system/bin/tinymix "Speaker Switch" 1
+    exec - root root -- /system/bin/tinymix "Handset Volume" 10
+    exec - root root -- /system/bin/tinymix "PGA Volume" 4
+    exec - root root -- /system/bin/tinymix "DAC In Mux" "Normal Path"
+    exec - root root -- /system/bin/tinymix "AIF Out Mux" "Normal Path"
+
+    # Capture: AIN0 -> PGA L -> ADC L, AIN2 -> PGA R -> ADC R.  The ADC mux
+    # must select the preamplifier; "AIN0" bypasses the PGA and is ~47 dB
+    # too quiet on this board.
+    exec - root root -- /system/bin/tinymix "ADC L Mux" "Left Preamplifier"
+    exec - root root -- /system/bin/tinymix "ADC R Mux" "Right Preamplifier"
+    exec - root root -- /system/bin/tinymix "PGA L Mux" "AIN0"
+    exec - root root -- /system/bin/tinymix "PGA R Mux" "AIN2"
+
+    # DL1 (PCM 0) -> ADDA playback.
+    exec - root root -- /system/bin/tinymix "ADDA_DL_CH1 DL1_CH1" 1
+    exec - root root -- /system/bin/tinymix "ADDA_DL_CH2 DL1_CH1" 1
+    exec - root root -- /system/bin/tinymix "ADDA_DL_CH2 DL1_CH2" 1
+
+    # ADDA capture -> UL1 (PCM 3).
+    exec - root root -- /system/bin/tinymix "UL1_CH1 ADDA_UL_CH1" 1
+    exec - root root -- /system/bin/tinymix "UL1_CH2 ADDA_UL_CH2" 1

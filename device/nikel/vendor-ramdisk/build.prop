@@ -38,3 +38,9 @@ dalvik.vm.heaptargetutilization=0.75
 # The GSI does not define ro.config.low_ram; make the non-low-RAM intent
 # explicit.  (ro.* is write-once; this only applies if nothing set it first.)
 ro.config.low_ram=false
+
+# Android 15 Codec2 builds persistent input surfaces over the OMX HAL by
+# default; this vendor image has no android.hardware.media.omx@1.0 service,
+# so CameraX video recording failed ("not a PersistentSurface").  -1 selects
+# the in-process OmxGraphicBufferSource path (same as goldfish).
+debug.stagefright.c2inputsurface=-1
