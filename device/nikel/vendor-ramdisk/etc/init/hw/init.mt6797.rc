@@ -22,17 +22,6 @@
 # did not fire).  nikel_usbbind repeats the sequence from userspace as a
 # fallback if that trigger does not run.
 
-# Keep the cached-app freezer from wedging system_server at boot.  This file
-# is imported directly by the GSI's init.rc, so defining and starting the
-# guard here puts it on the early "on init" trigger, before zygote starts
-# system_server.  The service is oneshot and uses the script's own lock, so
-# it remains idempotent if it is also referenced from a late vendor rc.
-service nikel_freezer_guard /system/bin/sh /vendor/bin/nikel-freezer-guard.sh
-    user root
-    group root system
-    oneshot
-    disabled
-
 on early-init
     # Must run before zygote-start: the GSI leaves dalvik.vm.* unset.
     setprop dalvik.vm.heapsize 512m
@@ -43,31 +32,74 @@ on early-init
     # May fail if the GSI already set the read-only property; harmless.
     setprop ro.config.low_ram false
 
+# Keep the cached-app freezer from wedging system_server at boot.  This file
+# is imported directly by the GSI's init.rc, so defining and starting the
+# guard here puts it on the early "on init" trigger, before zygote starts
+# system_server.
+service nikel_freezer_guard /system/bin/sh /vendor/bin/nikel-freezer-guard.sh
+    user root
+    group root system
+    oneshot
+    disabled
+
 on init
-    # First: unfreeze system_server before any other init work can block.
+    # First: unfreeze system_server before other init work.
     start nikel_freezer_guard
+    # DEBUG A: the six connectivity modules are present in the ramdisk but
+    # deliberately NOT loaded in the first stage (touch_power_on() must not
+    # block before console_handoff()).  Load them manually after Android:
+    #   adb shell sh /vendor/bin/nikel-connectivity-load.sh
+    write /dev/kmsg NIKEL_CONNECTIVITY_MODULES_NOT_LOADED_FIRST_STAGE
     write /dev/kmsg NIKEL_USB_1
     mkdir /data/misc/adb 02750 system shell
-    mkdir /dev/usb-ffs 0770 shell shell
-    mkdir /dev/usb-ffs/adb 0770 shell shell
-    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
-    write /dev/kmsg NIKEL_USB_2
+
+    # USB HAL mode.  The GSI UsbService needs android.hardware.usb.host and
+    # android.hardware.usb.accessory (declared in etc/permissions) and both
+    # android.hardware.usb.IUsb/default and
+    # android.hardware.usb.gadget.IUsbGadget/default.  Those are provided by
+    # /vendor/bin/hw/android.hardware.usb-service.nikel.
+    #
+    # configfs=2 keeps the GSI's legacy init.usb.configfs.rc triggers (which
+    # require configfs=1) from racing the HAL for /config/usb_gadget.
     setprop sys.usb.controller 11271000.usb
     setprop sys.usb.ffs.ready 0
-    setprop sys.usb.configfs 1
+    setprop sys.usb.configfs 2
     setprop sys.usb.config adb
+    # MediaProvider FUSE does not support the FunctionFS AIO path used by the
+    # default MtpFfsHandle; use the synchronous compatibility handle so MTP
+    # file copies do not abort with EAGAIN/ESHUTDOWN after a few chunks.
+    setprop sys.usb.ffs.aio_compat 1
+
+    # The first stage created configs/b.1 and functions/ffs.adb.  Add the
+    # FunctionFS instances used by MTP/PTP and the OS descriptor link the
+    # gadget HAL requires.  FunctionFS must be mounted after the function
+    # instance exists and before UsbService opens the control endpoints.
+    mkdir /sys/kernel/config/usb_gadget/g1/os_desc
+    mkdir /sys/kernel/config/usb_gadget/g1/functions/ffs.mtp
+    mkdir /sys/kernel/config/usb_gadget/g1/functions/ffs.ptp
+    write /sys/kernel/config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+    write /sys/kernel/config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
+    symlink /sys/kernel/config/usb_gadget/g1/configs/b.1 /sys/kernel/config/usb_gadget/g1/os_desc/b.1
+
+    mkdir /dev/usb-ffs 0775 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mkdir /dev/usb-ffs/mtp 0770 root root
+    mkdir /dev/usb-ffs/ptp 0770 root root
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1000,gid=1024,no_disconnect=1
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1000,gid=1024,no_disconnect=1
+    write /dev/kmsg NIKEL_USB_2
     write /dev/kmsg NIKEL_USB_3
     start adbd
     start nikel_usbbind
     start nikel_diag
 
-# No on property:init.svc.adbd=stopped rule here.  The GSI's own
-# init.usb.configfs.rc resets sys.usb.ffs.ready when adbd stops, so the
-# vendor reset is redundant.  The UDC must stay bound across adbd restarts
-# ("adb root", USB errors): unbinding/rebinding it re-enumerates the gadget
-# mid-restart and the host fails with "device descriptor read/64, error
-# -71".  The ffs function stays linked and adbd replays BIND/ENABLE when it
-# reopens ep0; nikel_usbbind below is the userspace fallback for link+bind.
+# No on property:init.svc.adbd=stopped rule here.  The UDC must stay bound
+# across adbd restarts ("adb root", USB errors): unbinding/rebinding it
+# re-enumerates the gadget mid-restart and the host fails with "device
+# descriptor read/64, error -71".  The gadget HAL re-binds only when the
+# FunctionFS endpoints disappear and reappear, and adbd replays BIND/ENABLE
+# when it reopens ep0.
 
 service nikel_usbbind /system/bin/sh /vendor/bin/nikel-usbbind.sh
     user root
@@ -91,12 +123,34 @@ service nikel_diag /system/bin/sh /vendor/bin/nikel-diag.sh
     disabled
 
 # WMT/STP need /vendor to be live (firmware), so load them in second stage.
+# DEBUG A: connectivity loader.  Disabled by default; the first-stage init does
+# not load any connectivity module.  Manual use:
+#   adb shell sh /vendor/bin/nikel-connectivity-load.sh
+# or (root): setprop nikel.connectivity.load 1
+service nikel-connectivity-load /system/bin/sh /vendor/bin/nikel-connectivity-load.sh
+    class main
+    user root
+    group root
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    write /dev/kmsg NIKEL_CONNECTIVITY_READY_FOR_MANUAL_LOAD
+
+on property:nikel.connectivity.load=1
+    start nikel-connectivity-load
+
+
 on late-init
     chmod 0666 /dev/fb0
     chown system graphics /dev/fb0
     # Mesa vendor EGL lives on the cust partition (the boot ramdisk is full).
     mkdir /mnt/cust 0755 root root
     mount ext4 /dev/block/mmcblk0p26 /mnt/cust ro
+    # The full wpa_supplicant binary lives on cust (p21 is full); only an
+    # empty place holder is in the boot ramdisk.  The AIDL rc starts it
+    # lazily from /vendor/bin/hw/wpa_supplicant after this bind mount.
+    mount none /mnt/cust/wifi/bin/wpa_supplicant /vendor/bin/hw/wpa_supplicant bind
     mkdir /vendor/lib64/egl 0755 root root
     mount none /mnt/cust/gpu/lib64/egl /vendor/lib64/egl bind
     mkdir /vendor/lib64/hw 0755 root root
@@ -143,5 +197,13 @@ on late-init
     insmod /vendor/lib/modules/af_key.ko
     mount none /mnt/cust/audio/lib64/libtinyxml2.so /vendor/lib64/libtinyxml2.so bind
     mount none /mnt/cust/audio/lib64/server_configurable_flags.so /vendor/lib64/server_configurable_flags.so bind
-    # insmod /vendor/lib/modules/nikel_wmt.ko (mainline test)
-    # insmod /vendor/lib/modules/nikel_stp_bt.ko (mainline test)
+    # Vendor WMT/STP/WiFi/BT stack is loaded automatically at boot; the
+    # loader also starts the cust-backed wpa_supplicant AIDL service.
+
+service nikel-connectivity-loader /system/bin/sh /vendor/bin/nikel-connectivity-load.sh
+    class core
+    user root
+    group root
+    oneshot
+
+on init

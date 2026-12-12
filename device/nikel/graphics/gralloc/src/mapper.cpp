@@ -115,6 +115,9 @@ uint32_t fourccForFormat(int32_t format) {
             return DRM_FORMAT_ABGR16161616F;
         case kFormatYcbcr420888:
             return DRM_FORMAT_YUV420;
+        case kFormatYv12:
+            // YV12 is Y + V + U in memory (V before U), unlike I420.
+            return DRM_FORMAT_YVU420;
         case kFormatBlob:
             return DRM_FORMAT_R8;
         default:
@@ -321,8 +324,12 @@ int32_t provideOne(const Buffer* b, PROVIDE&& provide) {
     } else if constexpr (T == StandardMetadataType::CHROMA_SITING) {
         return provide(extendable(kChromaSitingName, 0));
     } else if constexpr (T == StandardMetadataType::PLANE_LAYOUTS) {
-        if (b->format == kFormatYcbcr420888) {
-            /* Planar YUV420: Y plane, then Cb and Cr at half resolution. */
+        if (b->format == kFormatYcbcr420888 || b->format == kFormatYv12) {
+            /* Planar YUV420: Y plane, then two half-resolution chroma planes.
+             * YCBCR_420_888 is described as Y/Cb/Cr; YV12 stores Y/V/U, so the
+             * chroma plane order and component labels differ.  Codec2's
+             * software video decoders request YV12 for their output blocks. */
+            const bool yv12 = (b->format == kFormatYv12);
             const int64_t stride = static_cast<int64_t>(b->stridePx);
             const int64_t chromaStride = stride / 2;
             const int64_t ySize = stride * b->height;
@@ -340,26 +347,30 @@ int32_t provideOne(const Buffer* b, PROVIDE&& provide) {
             y.totalSizeInBytes = ySize;
             y.horizontalSubsampling = 1;
             y.verticalSubsampling = 1;
-            PlaneLayout cb;
-            cb.components = {PlaneLayoutComponent{
+            PlaneLayout first;
+            first.components = {PlaneLayoutComponent{
                     extendable(kPlaneComponentName,
-                               static_cast<int64_t>(PlaneLayoutComponentType::CB)),
+                               static_cast<int64_t>(
+                                       yv12 ? PlaneLayoutComponentType::CR
+                                            : PlaneLayoutComponentType::CB)),
                     0, 8}};
-            cb.offsetInBytes = ySize;
-            cb.sampleIncrementInBits = 8;
-            cb.strideInBytes = chromaStride;
-            cb.widthInSamples = b->width / 2;
-            cb.heightInSamples = b->height / 2;
-            cb.totalSizeInBytes = cSize;
-            cb.horizontalSubsampling = 2;
-            cb.verticalSubsampling = 2;
-            PlaneLayout cr = cb;
-            cr.components = {PlaneLayoutComponent{
+            first.offsetInBytes = ySize;
+            first.sampleIncrementInBits = 8;
+            first.strideInBytes = chromaStride;
+            first.widthInSamples = b->width / 2;
+            first.heightInSamples = b->height / 2;
+            first.totalSizeInBytes = cSize;
+            first.horizontalSubsampling = 2;
+            first.verticalSubsampling = 2;
+            PlaneLayout second = first;
+            second.components = {PlaneLayoutComponent{
                     extendable(kPlaneComponentName,
-                               static_cast<int64_t>(PlaneLayoutComponentType::CR)),
+                               static_cast<int64_t>(
+                                       yv12 ? PlaneLayoutComponentType::CB
+                                            : PlaneLayoutComponentType::CR)),
                     0, 8}};
-            cr.offsetInBytes = ySize + cSize;
-            return provide(std::vector<PlaneLayout>{y, cb, cr});
+            second.offsetInBytes = ySize + cSize;
+            return provide(std::vector<PlaneLayout>{y, first, second});
         }
         if (b->format == kFormatBlob) {
             /* JPEG/BLOB: one byte-addressable plane sized by the allocation. */

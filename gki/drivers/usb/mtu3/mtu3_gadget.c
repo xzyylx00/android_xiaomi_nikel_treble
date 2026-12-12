@@ -345,9 +345,21 @@ static int mtu3_gadget_dequeue(struct usb_ep *ep, struct usb_request *req)
 		goto done;
 	}
 
-	mtu3_qmu_flush(mep);  /* REVISIT: set BPS ?? */
-	mtu3_req_complete(mep, req, -ECONNRESET);
-	mtu3_qmu_start(mep);
+	/*
+	 * QMU has no per-request cancel: mtu3_qmu_flush() stops the queue and
+	 * resets the GPD ring, so the GPDs of every *other* queued request are
+	 * gone while those requests are still on req_list.  Completing only
+	 * @req then restarts QMU with a ring that does not match req_list;
+	 * the next Tx-done IRQ finds no matching request ("no correct TX req
+	 * is found") and the bulk endpoint stays stuck.
+	 *
+	 * The caller is aborting the endpoint (f_fs does this on AIO cancel,
+	 * host reset and endpoint disable), so give back the whole queue and
+	 * restart with a clean ring.
+	 */
+	nuke(mep, -ECONNRESET);
+	if (mep->desc)
+		mtu3_qmu_start(mep);
 
 done:
 	spin_unlock_irqrestore(&mtu->lock, flags);

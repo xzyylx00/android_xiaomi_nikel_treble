@@ -31,17 +31,19 @@ HALs therefore run in the `init` domain.
 | Fuel gauge: CW2015 | working |
 | Charger: BQ24296 | working |
 | KeyMint | partial (Software) |
-| Buttons  | partial (power, volume up/down) |
+| Buttons  | working |
 | Flashlight | working |
 | Vibrator | working |
 | GPU | working |
 | Touch | working |
 |  Graphics | working |
-| Audio | not working|
+| Audio | working|
 | Touch | working |
 | Bluetooth HCI | working |
 | Wi-Fi | working |
-| Real camera | working |
+| Camera | working |
+| USB | partial (Host mode untested) |
+| SDCard | working (untested) | 
 
 ## Binary inputs
 

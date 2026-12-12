@@ -1,0 +1,10 @@
+# nikel USB HAL: android.hardware.usb.IUsb/default (no Type-C ports) and
+# android.hardware.usb.gadget.IUsbGadget/default (configfs + FunctionFS).
+#
+# Must run as root: it writes the configfs gadget owned by root and opens the
+# FunctionFS control endpoints.  SELinux is permissive on this port.
+service vendor.usb-hal-nikel /vendor/bin/hw/android.hardware.usb-service.nikel
+    class hal
+    user root
+    group root system
+    stdio_to_kmsg

@@ -1,5 +1,8 @@
 obj-m += nikel_vproc.o
 obj-m += nikel_cpufreq.o
+# SD (msdc1) bring-up: VMCH rail + vendor-pinctrl cd-gpios shim
+obj-m += nikel_sd_vmmc.o
+obj-m += nikel_sd_gpio.o
 obj-m += nikel_touch.o
 obj-m += nikel_charger.o
 obj-m += nikel_alsps.o

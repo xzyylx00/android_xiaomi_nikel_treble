@@ -910,6 +910,8 @@ CONFIG_USB_CONFIGFS=y
 CONFIG_USB_CONFIGFS_ACM=y
 CONFIG_USB_MTU3=m
 CONFIG_USB_MTU3_GADGET=y
+# /sys/class/android_usb/android0/state + gadget uevents for UsbDeviceManager
+CONFIG_ANDROID_USB_CONFIGFS_UEVENT=y
 
 # --- GSI/Android userspace requirements (2026-11-27) ---
 CONFIG_AUDIT=y

@@ -42,7 +42,28 @@
 #define NT_EVENT_UP	0x01
 #define NT_EVENT_RESERVED 0x03
 
+/*
+ * The FT5346 reports the capacitive menu/home/back keys as ordinary touch
+ * points below the bottom of the 1080x1920 panel (y ~= 2100).  The vendor DT
+ * describes them as 100x40 cells centred on x = 160, 540 and 920.
+ */
+#define NT_KEY_Y_MIN	2000
+#define NT_KEY_Y_LO	2080
+#define NT_KEY_Y_HI	2120
+
 #define GPIO_BASE	0x10005000UL
+
+struct nt_key {
+	unsigned short code;
+	unsigned short x_lo;
+	unsigned short x_hi;
+};
+
+static const struct nt_key nt_keys[] = {
+	{ KEY_MENU,     110, 210 },
+	{ KEY_HOMEPAGE, 490, 590 },
+	{ KEY_BACK,     870, 970 },
+};
 
 struct nikel_touch {
 	struct input_dev *input;
@@ -50,6 +71,7 @@ struct nikel_touch {
 	u32 sda;
 	u32 scl;
 	unsigned int id;
+	unsigned int key_state;
 };
 
 static void __iomem *nt_gpio;
@@ -238,12 +260,24 @@ static void nt_select_pair(u32 sda, u32 scl, u32 mode)
 	nt_dly();
 }
 
+static int nt_key_index(int x)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(nt_keys); i++)
+		if (x >= nt_keys[i].x_lo && x <= nt_keys[i].x_hi)
+			return i;
+
+	return -1;
+}
+
 static void nt_poll(struct work_struct *work)
 {
 	struct nikel_touch *nt = container_of(to_delayed_work(work),
 					      struct nikel_touch, work);
 	struct input_dev *input = nt->input;
 	u8 buf[NT_PKT_LEN];
+	unsigned int seen = 0;
 	int i;
 
 	if (nt_read_reg(NT_REG_MODE, buf, sizeof(buf)) < 0)
@@ -261,6 +295,28 @@ static void nt_poll(struct work_struct *work)
 		y = ((p[2] & 0x0f) << 8) | p[3];
 		id = (p[2] >> 4) & 0x0f;
 
+		/*
+		 * Below the panel is the capacitive key area.  Never feed
+		 * these points to the MT slots: they would otherwise become
+		 * phantom touches clamped at the bottom edge.
+		 */
+		if (y >= NT_KEY_Y_MIN) {
+			int k;
+
+			if (type == NT_EVENT_UP)
+				continue;
+			if (y < NT_KEY_Y_LO || y > NT_KEY_Y_HI)
+				continue;
+			k = nt_key_index(x);
+			if (k >= 0)
+				seen |= 1u << k;
+			continue;
+		}
+
+		/* Anything past the last display row is not a real touch. */
+		if (y >= 1920)
+			continue;
+
 		if (id >= NT_MAX_POINTS)
 			continue;
 
@@ -271,6 +327,20 @@ static void nt_poll(struct work_struct *work)
 			input_report_abs(input, ABS_MT_POSITION_Y, y);
 		}
 	}
+
+	/*
+	 * Report only on state transitions, so holding a key does not repeat,
+	 * and release keys that disappear from the packet (the controller
+	 * does not always send an explicit up event).
+	 */
+	for (i = 0; i < ARRAY_SIZE(nt_keys); i++) {
+		unsigned int bit = 1u << i;
+		int down = !!(seen & bit);
+
+		if (down != !!(nt->key_state & bit))
+			input_report_key(input, nt_keys[i].code, down);
+	}
+	nt->key_state = seen;
 
 	input_mt_report_pointer_emulation(input, true);
 	input_sync(input);
@@ -344,6 +414,9 @@ static int __init nt_init(void)
 	input->name = "nikel-touch";
 	input->id.bustype = BUS_I2C;
 	input_set_capability(input, EV_KEY, BTN_TOUCH);
+	input_set_capability(input, EV_KEY, KEY_MENU);
+	input_set_capability(input, EV_KEY, KEY_HOMEPAGE);
+	input_set_capability(input, EV_KEY, KEY_BACK);
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, 1079, 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, 1919, 0, 0);
 	input_set_abs_params(input, ABS_X, 0, 1079, 0, 0);

@@ -52,6 +52,7 @@ constexpr int32_t kFormatRgbaFp16 = 0x16; // HAL_PIXEL_FORMAT_RGBA_FP16
 constexpr int32_t kFormatImplementationDefined = 0x22; // HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED
 constexpr int32_t kFormatBlob = 33; // HAL_PIXEL_FORMAT_BLOB
 constexpr int32_t kFormatYcbcr420888 = 35; // HAL_PIXEL_FORMAT_YCBCR_420_888
+constexpr int32_t kFormatYv12 = 0x32315659; // HAL_PIXEL_FORMAT_YV12 ('Y','V','1','2')
 
 inline int32_t bytesPerPixel(int32_t format) {
     if (format == kFormatRgba8888 || format == kFormatRgbx8888 ||
@@ -59,8 +60,17 @@ inline int32_t bytesPerPixel(int32_t format) {
         return 4;
     if (format == kFormatRgbaFp16) return 8;
     /* Planar YUV420 is 1.5 bytes/pixel; round up to 2 so the Y/Cb/Cr planes
-     * always fit without a separate 3/2 size calculation. */
-    if (format == kFormatYcbcr420888) return 2;
+     * always fit without a separate 3/2 size calculation.  YV12 has the same
+     * 1.5 B/px layout (Y plane followed by V and U), so it uses the same
+     * rounding.
+     *
+     * NOTE: YV12 support here is experimental and unused by the shipped
+     * playback stack.  The RGBA Codec2 AVC/HEVC decoders allocate RGBA
+     * (Surface) or YCBCR_420_888 (ByteBuffer) blocks; the YV12 path (added
+     * to test the stock YV12 decoders) made SurfaceFlinger/RenderEngine fail
+     * to import the layer and was rolled back.  VP8/VP9/MPEG4 use VLC.
+     */
+    if (format == kFormatYcbcr420888 || format == kFormatYv12) return 2;
     if (format == kFormatBlob) return 1;
     return 0;
 }
