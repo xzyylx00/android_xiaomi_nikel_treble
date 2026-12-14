@@ -39,6 +39,7 @@ add_executable(android.hardware.graphics.composer3-service.nikel
     src/Layer.cpp
     src/Main.cpp
     src/VsyncThread.cpp
+    src/YuvConverter.cpp
     shim/support.cpp
     ${AIDL_SOURCES}
 )

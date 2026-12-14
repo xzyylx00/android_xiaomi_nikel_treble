@@ -1,8 +1,7 @@
 #!/bin/bash
 # Build the nikel first-stage GKI 6.6 images.
 #
-#   out/boot-ramlog.img      stable hybrid DTB, persistent pstore log
-#   out/boot-ramlog-mmc.img  same + corrected MSDC0 clock bindings
+
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 export PATH="$ROOT/../toolchain/clang-prebuilt/clang-r510928/bin:$PATH"
@@ -97,14 +96,7 @@ chmod -R go-w device/nikel/initramfs-probe device/nikel/vendor-ramdisk
 	| gzip -9 > ../ramdisk-probe.cpio.gz)
 
 # DTBs
-dtc -I dts -O dtb -o device/nikel/live-hybrid.dtb device/nikel/live-hybrid.dts
 dtc -I dts -O dtb -o device/nikel/live-hybrid-mmc.dtb device/nikel/live-hybrid-mmc.dts
-
-python3 device/nikel/pack_boot.py \
-	out-tiny/arch/arm64/boot/Image.gz \
-	device/nikel/live-hybrid.dtb \
-	out/boot-ramlog.img \
-	device/nikel/ramdisk-probe.cpio.gz
 
 python3 device/nikel/pack_boot.py \
 	out-tiny/arch/arm64/boot/Image.gz \

@@ -48,13 +48,17 @@ AIMapper* loadMapper() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    const bool yuv = argc > 1 && strcmp(argv[1], "yuv") == 0;
+    const uint32_t format = yuv ? android::PIXEL_FORMAT_YCbCr_420_888
+                                : android::PIXEL_FORMAT_RGBA_8888;
+    const uint64_t usage = yuv ? (0x00000003u | 0x00000030u | 0x00020000u) : kUsage;
     android::GraphicBufferAllocator& allocator = android::GraphicBufferAllocator::get();
 
     buffer_handle_t handle = nullptr;
     uint32_t stride = 0;
-    android::status_t err = allocator.allocate(kWidth, kHeight, android::PIXEL_FORMAT_RGBA_8888,
-                                               /*layerCount=*/1, kUsage, &handle, &stride,
+    android::status_t err = allocator.allocate(kWidth, kHeight, format,
+                                               /*layerCount=*/1, usage, &handle, &stride,
                                                "gbuf-test");
     if (err != 0 || handle == nullptr) {
         fprintf(stderr, "GraphicBufferAllocator::allocate failed: %d (%s)\n", err, strerror(-err));
@@ -97,6 +101,14 @@ int main() {
         return 1;
     }
     printf("locked addr=%p\n", addr);
+    if (yuv) {
+        printf("YUV allocate/import/lock PASS\n");
+        int rel = -1;
+        mapper->v5.unlock(imported, &rel);
+        mapper->v5.freeBuffer(imported);
+        allocator.free(handle);
+        return 0;
+    }
 
     for (uint32_t y = 0; y < kHeight; y++) {
         uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(addr) +

@@ -2809,8 +2809,18 @@
 			compatible = "mediatek,mt6797-scpsys";
 			phandle = <0x31>;
 			linux,phandle = <0x31>;
-			reg = <0x10001000 0x1000 0x10006000 0x1000 0x10201000 0x1000>;
-			#clock-cells = <0x01>;
+			reg = <0x10006000 0x1000>;
+			infracfg = <0x02>;
+			clocks = <0x52 0x0a 0x52 0x06 0x52 0x08>;
+			clock-names = "mfg", "mm", "vdec";
+			#power-domain-cells = <0x01>;
+		};
+
+		vcodec {
+			compatible = "nikel,vcodec";
+			clocks = <0x35 0x01 0x36 0x03 0x36 0x04 0x38 0x01 0x38 0x02>;
+			clock-names = "MT_CG_DISP0_SMI_COMMON", "MT_CG_VDEC0_VDEC", "MT_CG_VDEC1_LARB", "MT_CG_VENC_LARB", "MT_CG_VENC_VENC";
+			power-domains = <0x31 0x03 0x31 0x00 0x31 0x01>;
 		};
 
 		mmc1@default {
@@ -3304,7 +3314,7 @@
 		};
 
 		venc_gcon@17000000 {
-			compatible = "mediatek,mt6797-venc_gcon";
+			compatible = "mediatek,mt6797-vencsys", "mediatek,mt6797-venc_gcon", "syscon";
 			phandle = <0x38>;
 			linux,phandle = <0x38>;
 			reg = <0x17000000 0x1000>;
@@ -3995,13 +4005,11 @@
 		};
 
 		vdec_gcon@16000000 {
-			compatible = "mediatek,mt6797-vdec_gcon";
-			clocks = <0x35 0x01 0x36 0x03 0x36 0x04 0x38 0x01 0x38 0x02 0x31 0x05 0x31 0x0d 0x31 0x03>;
+			compatible = "mediatek,mt6797-vdecsys", "mediatek,mt6797-vdec_gcon", "syscon";
 			phandle = <0x36>;
 			linux,phandle = <0x36>;
 			reg = <0x16000000 0x10000>;
 			#clock-cells = <0x01>;
-			clock-names = "MT_CG_DISP0_SMI_COMMON", "MT_CG_VDEC0_VDEC", "MT_CG_VDEC1_LARB", "MT_CG_VENC_LARB", "MT_CG_VENC_VENC", "MT_SCP_SYS_VDE", "MT_SCP_SYS_VEN", "MT_SCP_SYS_DIS";
 		};
 
 		pmic_clock_buffer@0 {
@@ -4204,7 +4212,7 @@
 		};
 
 		mmsys_config@14000000 {
-			compatible = "mediatek,mmsys_config";
+			compatible = "mediatek,mt6797-mmsys", "mediatek,mmsys_config";
 			clocks = <0x35 0x04>;
 			phandle = <0x35>;
 			linux,phandle = <0x35>;

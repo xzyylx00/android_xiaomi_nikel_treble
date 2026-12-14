@@ -100,6 +100,8 @@ cp -f "$BUILD_DIR/android.hardware.graphics.allocator-service.nikel" "$OUT_DIR/"
 if [ "${NIKEL_BUILD_TESTS:-0}" = "1" ]; then
     cp -f "$BUILD_DIR/gbuf-test" "$OUT_DIR/" 2>/dev/null || true
     cp -f "$BUILD_DIR/gbuf-egl-test" "$OUT_DIR/" 2>/dev/null || true
+    cp -f "$BUILD_DIR/yv12-test" "$OUT_DIR/" 2>/dev/null || true
+    cp -f "$BUILD_DIR/yv12-alloc-test" "$OUT_DIR/" 2>/dev/null || true
 fi
 
 echo

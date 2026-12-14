@@ -66,6 +66,7 @@ bool validateDescriptor(const BufferDescriptorInfo& d) {
         d.format != PixelFormat::RGBA_FP16 &&
         d.format != PixelFormat::IMPLEMENTATION_DEFINED &&
         d.format != PixelFormat::YCBCR_420_888 &&
+        d.format != PixelFormat::YV12 &&
         d.format != PixelFormat::BLOB)
         return false;
     if (d.reservedSize != 0) return false;

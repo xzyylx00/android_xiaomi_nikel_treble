@@ -26,6 +26,8 @@
 #include <cerrno>
 #include <cstring>
 
+#include "NikelYuvLayout.h"
+
 namespace aidl::android::hardware::graphics::composer3::impl {
 
 namespace {
@@ -138,17 +140,59 @@ bool FbdevParseGuestBuffer(buffer_handle_t handle, uint32_t fallbackWidth,
         out->width = static_cast<uint32_t>(ints[2]);
         out->height = static_cast<uint32_t>(ints[3]);
         out->pixelFormat = static_cast<uint32_t>(ints[4]);
+        out->stridePx = static_cast<uint32_t>(ints[5]);
         out->strideBytes = static_cast<uint32_t>(ints[5]) * 4;
         out->geometryFromHandle = true;
+        if (handle->numInts >= 9) {
+            out->sizeBytes = static_cast<uint32_t>(ints[8]);
+        }
     } else {
         out->width = fallbackWidth;
         out->height = fallbackHeight;
         out->strideBytes = fallbackWidth * 4;
+        out->stridePx = fallbackWidth;
         out->pixelFormat = kPixelFormatRgba8888;
         out->geometryFromHandle = false;
     }
 
     return out->width > 0 && out->height > 0 && out->strideBytes > 0;
+}
+
+bool FbdevParseGuestYuvBuffer(buffer_handle_t handle, FbdevYuvBuffer* out) {
+    if (handle == nullptr || out == nullptr) return false;
+    if (handle->version != sizeof(native_handle_t) || handle->numFds != 1 ||
+        handle->numInts < 6) {
+        return false;
+    }
+
+    // Equivalent to GraphicBufferMapper::lockYCbCr() for nikel handles: the
+    // private NKL1 contract carries the format and stride, and the mapper's
+    // YCBCR_420_888/YV12 PLANE_LAYOUTS use the same planar offsets.  Parsing
+    // it here keeps libui out of the composer process.
+    NikelYuvLayout layout;
+    if (!ParseNikelYuvLayout(handle->data + handle->numFds, handle->numInts, &layout)) {
+        return false;
+    }
+
+    *out = FbdevYuvBuffer{};
+    out->fd = handle->data[0];
+    out->width = layout.width;
+    out->height = layout.height;
+    out->stridePx = layout.stridePx;
+    out->pixelFormat = layout.pixelFormat;
+    out->sizeBytes = layout.sizeBytes;
+    out->yOffset = layout.yOffset;
+    out->cbOffset = layout.cbOffset;
+    out->crOffset = layout.crOffset;
+    out->chromaStride = layout.chromaStride;
+    out->chromaStep = layout.chromaStep;
+    out->crFirst = layout.crFirst;
+    out->requiredBytes = layout.requiredBytes;
+
+    if (out->fd <= 0) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace aidl::android::hardware::graphics::composer3::impl

@@ -3975,6 +3975,12 @@
 				reg = <0x68>;
 				vdd-supply = <&sensor_vdd>;
 				vddio-supply = <&sensor_vddio>;
+				/* Stock nikel cust_accel@0 direction = <3>:
+				 * Android = (raw_y, -raw_x, raw_z).
+				 */
+				mount-matrix = "0", "1", "0",
+					       "-1", "0", "0",
+					       "0", "0", "1";
 				status = "okay";
 			};
 
@@ -3989,6 +3995,12 @@
 				reg = <0x2e>;
 				vdd-supply = <&sensor_vdd>;
 				iovdd-supply = <&sensor_vddio>;
+				/* Stock nikel cust_mag@0 direction = <2>:
+				 * Android = (-raw_x, -raw_y, raw_z).
+				 */
+				mount-matrix = "-1", "0", "0",
+					       "0", "-1", "0",
+					       "0", "0", "1";
 				status = "okay";
 			};
 
@@ -6046,3 +6058,5 @@
 	};
 
 };
+
+/include/ "audio-mt6797.dtsi"

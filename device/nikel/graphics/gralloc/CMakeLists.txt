@@ -115,6 +115,21 @@ if(NIKEL_BUILD_TESTS)
         ${MESA_EGL_DIR}/libGLESv2.so
         log)
 
+    # YV12 mapper regression test (Codec2 software video decode).
+    add_executable(yv12-test tests/yv12-test.cpp src/native_handle.cpp)
+    target_include_directories(yv12-test PRIVATE ${LIBUI_TEST_INCLUDES} ${AIDL_INCLUDES}
+                                             ${GRALLOC_ROOT}/src)
+    target_compile_definitions(yv12-test PRIVATE BINDER_STABILITY_SUPPORT=1)
+    target_link_libraries(yv12-test PRIVATE ${NIKEL_LIBUI_SO} log)
+
+    # YV12 descriptor acceptance test for the allocator service.
+    add_executable(yv12-alloc-test tests/yv12-alloc-test.cpp src/allocator.cpp
+                   src/native_handle.cpp ${ALLOCATOR_AIDL_SRC})
+    target_include_directories(yv12-alloc-test PRIVATE ${GRALLOC_ROOT}/include
+                                   ${GRALLOC_ROOT}/src ${AIDL_INCLUDES})
+    target_compile_definitions(yv12-alloc-test PRIVATE BINDER_STABILITY_SUPPORT=1)
+    target_link_libraries(yv12-alloc-test PRIVATE nikel_gralloc_aidl ${BINDER_NDK_LIB} log)
+
     # libui is built against the platform libc++ (namespace std::__1), while
     # the NDK defaults to std::__ndk1.  Compile the tests against the NDK
     # libc++ headers with a patched __config_site (__1) and link the device's
@@ -122,7 +137,7 @@ if(NIKEL_BUILD_TESTS)
     set(PLATFORM_LIBCXX_CONFIG ${LIBCXX_CONFIG_DIR})
     set(NDK_LIBCXX_INC ${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1)
 
-    foreach(tgt gbuf-test gbuf-egl-test)
+    foreach(tgt gbuf-test gbuf-egl-test yv12-test)
         target_compile_options(${tgt} PRIVATE
             -nostdinc++
             "-isystem${PLATFORM_LIBCXX_CONFIG}"

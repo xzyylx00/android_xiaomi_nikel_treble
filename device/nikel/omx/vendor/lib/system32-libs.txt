@@ -1,0 +1,64 @@
+# 32-bit platform libraries that must be visible in /vendor/lib for the
+# isolated 'sphal' linker namespace (sphal can only search /odm/lib,
+# /vendor/lib, /vendor/lib/egl, /vendor/lib/hw). Install as symlinks to
+# /system/lib/<name> (verified working) or as real copies, but do NOT copy
+# libc.so/libm.so/libdl.so/libc++.so: the process must share the single
+# already-loaded instance from the platform namespace.
+android.hardware.common-V2-ndk.so
+android.hardware.configstore-utils.so
+android.hardware.configstore@1.0.so
+android.hardware.configstore@1.1.so
+android.hardware.graphics.allocator-V2-ndk.so
+android.hardware.graphics.allocator@2.0.so
+android.hardware.graphics.allocator@3.0.so
+android.hardware.graphics.allocator@4.0.so
+android.hardware.graphics.common-V6-ndk.so
+android.hardware.graphics.common@1.0.so
+android.hardware.graphics.common@1.1.so
+android.hardware.graphics.common@1.2.so
+android.hardware.graphics.mapper@2.0.so
+android.hardware.graphics.mapper@2.1.so
+android.hardware.graphics.mapper@3.0.so
+android.hardware.graphics.mapper@4.0.so
+android.system.suspend-V1-ndk.so
+ld-android.so
+libEGL.so
+libGLESv2.so
+libSurfaceFlingerProp.so
+libaconfig_storage_read_api_cc.so
+libapexsupport.so
+libbase.so
+libbinder.so
+libbinder_ndk.so
+libc++.so
+libc.so
+libcutils.so
+libdl.so
+libdl_android.so
+libegl_flags.so
+libexpat.so
+libgralloctypes.so
+libgraphicsenv.so
+libhardware.so
+libhardware_legacy.so
+libhidlbase.so
+libion.so
+liblog.so
+liblzma.so
+libm.so
+libnativebridge_lazy.so
+libnativeloader_lazy.so
+libnativewindow.so
+libnetutils.so
+libpng.so
+libstagefright_foundation.so
+libstagefright_omx.so
+libstagefright_xmlparser.so
+libstdc++.so
+libsync.so
+libui.so
+libunwindstack.so
+libutils.so
+libvndksupport.so
+libz.so
+server_configurable_flags.so

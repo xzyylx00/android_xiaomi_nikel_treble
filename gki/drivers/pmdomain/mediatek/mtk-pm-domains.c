@@ -484,6 +484,18 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	}
 
 	/*
+	 * The genpd name must exist before scpsys_power_on() runs: that
+	 * function strcmp()s pd->genpd.name against "mfg"/"mfg_async" for
+	 * its debug dumps.  With a non-KEEP_DEFAULT_OFF domain (AUDIO) the
+	 * old ordering called it with name == NULL and oopsed in
+	 * __pi_strcmp during scpsys_probe.
+	 */
+	if (!pd->data->name)
+		pd->genpd.name = node->name;
+	else
+		pd->genpd.name = pd->data->name;
+
+	/*
 	 * Initially turn on all domains to make the domains usable
 	 * with !CONFIG_PM and to get the hardware in sync with the
 	 * software.  The unused domains will be switched off during
@@ -511,10 +523,6 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		goto err_put_subsys_clocks;
 	}
 
-	if (!pd->data->name)
-		pd->genpd.name = node->name;
-	else
-		pd->genpd.name = pd->data->name;
 	dev_info(scpsys->dev, "registered domain %s id %u\n", pd->genpd.name, id);
 
 	pd->genpd.power_off = scpsys_power_off;

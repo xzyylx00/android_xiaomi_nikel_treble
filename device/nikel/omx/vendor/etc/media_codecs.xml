@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Vendor OMX codec declarations for the stock MTK plugin.
+     The platform parser reads /vendor/etc/media_codecs.xml (and the
+     performance/shaping files) before matching nodes against IOmx. -->
+<MediaCodecs>
+    <Include href="media_codecs_mediatek_video.xml" />
+</MediaCodecs>

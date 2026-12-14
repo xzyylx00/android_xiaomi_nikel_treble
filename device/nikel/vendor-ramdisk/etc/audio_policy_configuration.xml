@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- Minimal primary-only policy for the goldfish/ranchu audio HAL. -->
+<!--
+  Minimal primary-only policy for the nikel MT6797 (AFE + MT6351) card.
+  The HIDL 7.1 audio service is the goldfish/ranchu skeleton; its backend is
+  expected to use card 0: Playback_1 (DL1, pcm0p) and Capture_1 (UL1, pcm3c).
+  Keep this file in sync with the HAL's supported devices.
+-->
 <audioPolicyConfiguration version="7.0" xmlns:xi="http://www.w3.org/2001/XInclude">
     <globalConfiguration speaker_drc_enabled="false"/>
     <modules>
         <module name="primary" halVersion="3.0">
             <attachedDevices>
                 <item>Speaker</item>
+                <item>Headphone</item>
+                <item>Built-In Mic</item>
             </attachedDevices>
             <defaultOutputDevice>Speaker</defaultOutputDevice>
             <mixPorts>
@@ -14,13 +21,24 @@
                              samplingRates="48000"
                              channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
                 </mixPort>
+                <mixPort name="primary input" role="sink">
+                    <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000"
+                             channelMasks="AUDIO_CHANNEL_IN_MONO"/>
+                </mixPort>
             </mixPorts>
             <devicePorts>
                 <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink">
                 </devicePort>
+                <devicePort tagName="Headphone" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink">
+                </devicePort>
+                <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source">
+                </devicePort>
             </devicePorts>
             <routes>
                 <route type="mix" sink="Speaker" sources="primary output"/>
+                <route type="mix" sink="Headphone" sources="primary output"/>
+                <route type="mix" sink="primary input" sources="Built-In Mic"/>
             </routes>
         </module>
     </modules>

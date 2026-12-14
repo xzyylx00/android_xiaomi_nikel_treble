@@ -1,0 +1,39 @@
+/*
+ * 6.6 consumer node for the MT6797 vendor video codec (/dev/Vcodec).
+ *
+ * This fragment is for a source tree that has the standard mainline labels
+ * (mt6797.dtsi defines mmsys, vdecsys, vencsys and scpsys).  The stock hybrid
+ * DT shipped on p21 is decompiled and has no labels, so use
+ * nikel-vcodec-live-hybrid.patch there instead.
+ *
+ * Do NOT bind nikel_vcodec to vdecsys/vencsys: those nodes are owned by
+ * clk-mt6797-vdec.ko / clk-mt6797-venc.ko.  Register windows and IRQs are
+ * still looked up by the driver from the existing
+ * "mediatek,mt6797-vdec" / "mediatek,mt6797-venc" / "mediatek,mt6797-vdec_gcon"
+ * nodes.
+ */
+
+#include <dt-bindings/clock/mt6797-clk.h>
+#include <dt-bindings/power/mt6797-power.h>
+
+/ {
+	vcodec {
+		compatible = "nikel,vcodec";
+
+		clocks = <&mmsys CLK_MM_SMI_COMMON>,
+			 <&vdecsys CLK_VDEC_CKEN>,
+			 <&vdecsys CLK_VDEC_LARB1_CKEN>,
+			 <&vencsys CLK_VENC_0>,
+			 <&vencsys CLK_VENC_1>;
+		clock-names = "MT_CG_DISP0_SMI_COMMON",
+			      "MT_CG_VDEC0_VDEC",
+			      "MT_CG_VDEC1_LARB",
+			      "MT_CG_VENC_LARB",
+			      "MT_CG_VENC_VENC";
+
+		/* MM is the parent of VDEC/VENC in the mtk-scpsys table. */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>,
+				<&scpsys MT6797_POWER_DOMAIN_VDEC>,
+				<&scpsys MT6797_POWER_DOMAIN_VENC>;
+	};
+};

@@ -1,0 +1,23 @@
+service vendor.media.omx /vendor/bin/hw/android.hardware.media.omx@1.0-service
+    class main
+    user mediacodec
+    group camera drmrpc mediadrm
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
+    # The Android 6 vendor blobs need a few symbols that Android 15 removed
+    # or only exports as LIBC_PRIVATE (see vendor/lib/libmtkomx_shim.so).
+    setenv LD_PRELOAD /vendor/lib/libmtkomx_shim.so
+
+# The vendor linker namespace cannot resolve /system/lib symlinks, so the
+# 32-bit platform closure must be copied into /vendor/lib as real files
+# BEFORE class_start main spawns this service.  init.rc's own 'on late-init'
+# triggers 'boot' (and therefore class_start main) before vendor late-init
+# sections run, so 'post-fs' is the last safe point that still precedes it.
+on post-fs
+    exec - root root -- /system/bin/sh /vendor/bin/nikel-omx-prep.sh
+
+# /proc/m4u only exists after nikel_m4u_codec.ko is insmod'd in late-init;
+# run again there to hand the codec nodes to uid mediacodec.  The library
+# copy above is idempotent (real files are skipped on the second pass).
+on late-init
+    exec - root root -- /system/bin/sh /vendor/bin/nikel-omx-prep.sh

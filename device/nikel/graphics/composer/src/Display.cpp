@@ -296,10 +296,12 @@ HWC3::Error Display::getColorModes(std::vector<ColorMode>* outModes) {
 HWC3::Error Display::getDisplayCapabilities(std::vector<DisplayCapability>* outCapabilities) {
     DEBUG_LOG("%s: display:%" PRId64, __FUNCTION__, mId);
 
-    // No HWC composition capabilities are advertised: SurfaceFlinger must
-    // compose every layer on the client (GPU/software) and hand us a client
-    // target.  Advertising MULTI_THREADED_PRESENT or DOZE here would let SF
-    // take code paths this simple fbdev present path does not implement.
+    // No optional display capabilities are advertised.  SurfaceFlinger still
+    // asks the composer to validate the layer stack; this composer keeps only
+    // the YCbCr video layers it can convert itself as DEVICE and asks for
+    // everything else to be composed into the client target.  Advertising
+    // MULTI_THREADED_PRESENT or DOZE here would enable code paths this simple
+    // fbdev presenter does not implement.
     // BRIGHTNESS is real: setBrightness() writes /sys/class/backlight/nikel.
     outCapabilities->clear();
     outCapabilities->push_back(DisplayCapability::BRIGHTNESS);

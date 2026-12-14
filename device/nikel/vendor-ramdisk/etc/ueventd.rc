@@ -7,3 +7,8 @@
 /sys/class/leds/flashlight/warm               0666   root   root
 /sys/class/timed_output/vibrator/enable       0666   root   root
 /dev/stpbt                                    0666   root   root
+
+# MT6797 video codec bring-up (vendor M4U/ION + Vcodec)
+/dev/m4u                                      0666   root   root
+/dev/ion                                      0666   root   root
+/dev/Vcodec                                   0666   root   root

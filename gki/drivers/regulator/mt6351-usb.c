@@ -194,6 +194,82 @@ static const struct regulator_desc mt6351_vcn33_wifi_desc = {
 	.enable_mask = BIT(1),
 };
 
+/* Camera rails: the sensors take dovdd/avdd/dvdd from the PMIC's own
+ * regulator nodes (`pmic/regulators/{vcama,vcamd,vcamio,vgp3}`), which the
+ * DT describes but no GKI driver registers.  Tables and registers are the
+ * vendor MT6351 ones (port/power/mt6351/mt6351-regulator.c). */
+static const unsigned int mt6351_vcama_voltages[] = {
+	1500000, 1800000, 2500000, 2800000,
+};
+
+static const unsigned int mt6351_vcamd_voltages[] = {
+	900000, 950000, 1000000, 1050000, 1100000, 1200000, 1210000,
+};
+
+static const unsigned int mt6351_vcamio_voltages[] = {
+	900000, 950000, 1000000, 1050000, 1200000, 1500000, 1800000,
+};
+
+static const unsigned int mt6351_vgp3_voltages[] = {
+	1000000, 1050000, 1100000, 1220000, 1300000, 1500000, 1800000, 1810000,
+};
+
+static const struct regulator_desc mt6351_vcama_desc = {
+	.name = "vcama",
+	.of_match = "vcama",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vcama_voltages),
+	.volt_table = mt6351_vcama_voltages,
+	.vsel_reg = 0x0ad6,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a12,
+	.enable_mask = BIT(1),
+};
+
+static const struct regulator_desc mt6351_vcamd_desc = {
+	.name = "vcamd",
+	.of_match = "vcamd",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vcamd_voltages),
+	.volt_table = mt6351_vcamd_voltages,
+	.vsel_reg = 0x0b00,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a40,
+	.enable_mask = BIT(1),
+};
+
+static const struct regulator_desc mt6351_vcamio_desc = {
+	.name = "vcamio",
+	.of_match = "vcamio",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vcamio_voltages),
+	.volt_table = mt6351_vcamio_voltages,
+	.vsel_reg = 0x0b14,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a58,
+	.enable_mask = BIT(1),
+};
+
+static const struct regulator_desc mt6351_vgp3_desc = {
+	.name = "vgp3",
+	.of_match = "vgp3",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vgp3_voltages),
+	.volt_table = mt6351_vgp3_voltages,
+	.vsel_reg = 0x0afc,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a80,
+	.enable_mask = BIT(1),
+};
+
 static const struct regulator_desc mt6351_vgpu_desc = {
 	.name = "vgpu",
 	.of_match = "vgpu",
@@ -208,6 +284,127 @@ static const struct regulator_desc mt6351_vgpu_desc = {
 	.enable_reg = 0x0618,
 	.enable_mask = BIT(0),
 };
+
+/*
+ * nikel: several board supplies point at the PMIC's own regulator nodes
+ * (`pmic/regulators/...`), which no GKI driver claims because the 3.18
+ * MT6351 MFD/regulator driver is not part of this kernel.  The kernel then
+ * hands consumers -EPROBE_DEFER forever:
+ *
+ *   consys@18070000  vcn18/vcn28/vcn33-bt/vcn33-wifi  -> no wlan0/hci0
+ *   camera@2d/10     vcamio/vcamd/vcama/vgp3         -> s5k3l8/s5k5e8
+ *                                                       never probe, so no
+ *                                                       camera devices
+ *
+ * The dedicated /soc/regulator-vcn* nodes are `status = "disabled"` in the
+ * live DT, so register these rails here against the PMIC nodes instead:
+ * regulator lookup matches on the OF node, so the supply phandles resolve.
+ * If a dedicated `mediatek,mt6351-vcn*` node is ever enabled (with the
+ * supplies repointed to it), this shim steps aside for that rail.
+ */
+struct mt6351_board_rail {
+	const char *node;
+	const char *dedicated_compatible;
+	const struct regulator_desc *desc;
+};
+
+static const struct mt6351_board_rail mt6351_board_rails[] = {
+	{ "vcn18", "mediatek,mt6351-vcn18", &mt6351_vcn18_desc },
+	{ "vcn28", "mediatek,mt6351-vcn28", &mt6351_vcn28_desc },
+	{ "vcn33-bt", "mediatek,mt6351-vcn33-bt", &mt6351_vcn33_bt_desc },
+	{ "vcn33-wifi", "mediatek,mt6351-vcn33-wifi", &mt6351_vcn33_wifi_desc },
+	{ "vcama", NULL, &mt6351_vcama_desc },
+	{ "vcamd", NULL, &mt6351_vcamd_desc },
+	{ "vcamio", NULL, &mt6351_vcamio_desc },
+	{ "vgp3", NULL, &mt6351_vgp3_desc },
+};
+
+static bool mt6351_rail_node_is_driven(const char *compatible)
+{
+	struct device_node *np = of_find_compatible_node(NULL, NULL, compatible);
+	bool driven = np && of_device_is_available(np);
+
+	of_node_put(np);
+	return driven;
+}
+
+static DEFINE_MUTEX(mt6351_board_rails_lock);
+static bool mt6351_board_rails_done;
+
+static void mt6351_register_board_rails(struct device *dev,
+					struct regmap *regmap)
+{
+	struct device_node *pmic, *regulators, *np;
+	size_t i;
+
+	mutex_lock(&mt6351_board_rails_lock);
+	if (mt6351_board_rails_done) {
+		mutex_unlock(&mt6351_board_rails_lock);
+		return;
+	}
+	mt6351_board_rails_done = true;
+
+	pmic = of_get_child_by_name(dev->parent->of_node, "pmic");
+	if (!pmic)
+		pmic = of_find_compatible_node(NULL, NULL, "mediatek,mt6351");
+	if (!pmic) {
+		dev_err(dev, "no PMIC node; CONNSYS rails left unregistered\n");
+		mutex_unlock(&mt6351_board_rails_lock);
+		return;
+	}
+
+	regulators = of_get_child_by_name(pmic, "regulators");
+	if (!regulators) {
+		dev_err(dev, "PMIC has no regulators node; CONNSYS rails left unregistered\n");
+		goto out;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(mt6351_board_rails); i++) {
+		const struct mt6351_board_rail *rail = &mt6351_board_rails[i];
+		struct regulator_config config = { };
+		struct regulator_init_data *init_data;
+		struct regulator_dev *rdev;
+
+		if (rail->dedicated_compatible &&
+		    mt6351_rail_node_is_driven(rail->dedicated_compatible)) {
+			dev_info(dev, "%s has its own regulator node; not shimming\n",
+				 rail->desc->name);
+			continue;
+		}
+
+		np = of_get_child_by_name(regulators, rail->node);
+		if (!np) {
+			dev_err(dev, "no %s regulator node; CONNSYS rail missing\n",
+				rail->node);
+			continue;
+		}
+
+		init_data = of_get_regulator_init_data(dev, np, rail->desc);
+		if (!init_data) {
+			dev_err(dev, "%s: no init data\n", rail->node);
+			of_node_put(np);
+			continue;
+		}
+
+		config.dev = dev;
+		config.init_data = init_data;
+		config.of_node = np;
+		config.regmap = regmap;
+
+		rdev = devm_regulator_register(dev, rail->desc, &config);
+		if (IS_ERR(rdev))
+			dev_err(dev, "failed to register %s: %ld\n",
+				rail->desc->name, PTR_ERR(rdev));
+		else
+			dev_info(dev, "%s regulator registered (PMIC node)\n",
+				 rail->desc->name);
+		of_node_put(np);
+	}
+	of_node_put(regulators);
+out:
+	of_node_put(pmic);
+	mutex_unlock(&mt6351_board_rails_lock);
+}
 
 static int mt6351_usb_regulator_probe(struct platform_device *pdev)
 {
@@ -253,6 +450,8 @@ static int mt6351_usb_regulator_probe(struct platform_device *pdev)
 			return PTR_ERR(rdev);
 		dev_info(dev, "%s regulator registered\n", desc->name);
 	}
+
+	mt6351_register_board_rails(dev, regmap);
 
 	return 0;
 }

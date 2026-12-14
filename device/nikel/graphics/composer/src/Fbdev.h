@@ -77,12 +77,39 @@ struct FbdevGuestBuffer {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t strideBytes = 0;
+    uint32_t stridePx = 0;
     uint32_t pixelFormat = 0;
+    uint32_t sizeBytes = 0;
     bool geometryFromHandle = false;
 };
 
 bool FbdevParseGuestBuffer(buffer_handle_t handle, uint32_t fallbackWidth,
                            uint32_t fallbackHeight, FbdevGuestBuffer* out);
+
+// A YCbCr 4:2:0 buffer described by the private nikel gralloc handle.  The
+// stable composer blit path uses the same single-dmabuf layout as the
+// allocator/mapper contract: all planes live in one fd and are addressed from
+// the start of the mapping.
+struct FbdevYuvBuffer {
+    int fd = -1;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stridePx = 0;
+    uint32_t pixelFormat = 0;
+    uint32_t sizeBytes = 0;
+
+    uint32_t yOffset = 0;
+    uint32_t cbOffset = 0;
+    uint32_t crOffset = 0;
+    uint32_t chromaStride = 0;  // bytes per chroma row
+    uint32_t chromaStep = 1;    // 1 = planar, 2 = interleaved
+    bool crFirst = false;       // YV12/NV21
+    uint32_t requiredBytes = 0;
+};
+
+// Parses a nikel YCbCr 4:2:0 handle (YCBCR_420_888 or YV12).  Returns false
+// for foreign handles or formats the composer cannot convert.
+bool FbdevParseGuestYuvBuffer(buffer_handle_t handle, FbdevYuvBuffer* out);
 
 }  // namespace aidl::android::hardware::graphics::composer3::impl
 

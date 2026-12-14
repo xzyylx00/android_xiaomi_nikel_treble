@@ -25,15 +25,19 @@
 namespace aidl::android::hardware::graphics::composer3::impl {
 
 class Display;
+class Layer;
 
-// FrameComposer that performs only client composition and presents the
-// SurfaceFlinger client target to /dev/fb0.
+// FrameComposer that presents the SurfaceFlinger client target to /dev/fb0
+// and, for YCbCr 4:2:0 layers that SurfaceFlinger marks DEVICE, converts the
+// layer buffer directly into the framebuffer.
 //
 // Panfrost on this device is render-only: there is no KMS/DRM display
 // controller.  simplefb drives the panel, so after SurfaceFlinger has composed
 // the frame on the GPU (or with a software renderer) the composer copies the
 // resulting RGBA buffer into the framebuffer, swapping R and B because fb0 is
-// little-endian BGRA.
+// little-endian BGRA.  Video layers can skip the GPU/RenderEngine YUV import
+// path entirely: the composer converts their YCbCr planes to BGRA with the CPU
+// and blends them at the layer's display frame.
 class FbdevFrameComposer : public FrameComposer {
    public:
     FbdevFrameComposer() = default;
@@ -57,12 +61,16 @@ class FbdevFrameComposer : public FrameComposer {
     HWC3::Error onActiveConfigChange(Display* display) override;
 
    private:
-    HWC3::Error presentClientTarget(Display* display);
+    // These helpers require mMutex to be held.
+    HWC3::Error presentClientTargetLocked(Display* display);
+    HWC3::Error presentVideoLayersLocked(Display* display);
+    bool canPresentLayerAsDevice(Layer* layer) const;
 
     std::mutex mMutex;
     FbdevInfo mFbdev;
     HotplugCallback mHotplugCallback;
     uint64_t mFrameCount = 0;
+    uint64_t mVideoFrameCount = 0;
 };
 
 }  // namespace aidl::android::hardware::graphics::composer3::impl

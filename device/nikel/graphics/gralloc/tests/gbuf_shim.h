@@ -30,6 +30,7 @@ using status_t = int32_t;
 using PixelFormat = int32_t;
 constexpr PixelFormat PIXEL_FORMAT_RGBA_8888 = 1;
 constexpr PixelFormat PIXEL_FORMAT_RGBX_8888 = 2;
+constexpr PixelFormat PIXEL_FORMAT_YCbCr_420_888 = 35;
 
 // Layout-compatible with android::Rect (four int32_t, inherited from ARect).
 struct Rect {

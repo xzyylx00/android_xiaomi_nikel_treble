@@ -51,6 +51,8 @@ void MakeTree(const fs::path& root) {
     Write(root / "iio:device0/in_anglvel_y_raw", "-12");
     Write(root / "iio:device0/in_anglvel_z_raw", "5");
     Write(root / "iio:device0/in_anglvel_scale", "0.001065");
+    // Identity, as the current DT exposes it (no mount-matrix property).
+    Write(root / "iio:device0/in_mount_matrix", "1, 0, 0; 0, 1, 0; 0, 0, 1");
 
     Write(root / "iio:device1/name", "yas537");
     Write(root / "iio:device1/in_magn_x_raw", "-8700");
@@ -60,6 +62,7 @@ void MakeTree(const fs::path& root) {
     Write(root / "iio:device1/in_magn_y_scale", "0.00001");
     Write(root / "iio:device1/in_magn_z_scale", "0.00001");
     Write(root / "iio:device1/in_temp_input", "23200");
+    Write(root / "iio:device1/in_mount_matrix", "1, 0, 0; 0, 1, 0; 0, 0, 1");
 
     Write(root / "iio:device2/name", "ltr579");
     Write(root / "iio:device2/in_illuminance_raw", "4");
@@ -84,8 +87,9 @@ int main() {
     }
     nikel::sensors::IioReading reading;
     Check("accel read", accel->Read(&reading));
-    Check("accel x", Near(reading.x, -0.4431f), reading.x, -0.4431f);
-    Check("accel y", Near(reading.y, 0.2398f), reading.y, 0.2398f);
+    // nikel board mount: Android = (raw_y, -raw_x, raw_z).
+    Check("accel x", Near(reading.x, 0.2398f), reading.x, 0.2398f);
+    Check("accel y", Near(reading.y, 0.4431f), reading.y, 0.4431f);
     Check("accel z", Near(reading.z, 10.228f, 0.01f), reading.z, 10.228f);
 
     auto gyro = nikel::sensors::IioSensor::Create(nikel::sensors::IioKind::kGyroscope,
@@ -93,8 +97,8 @@ int main() {
     Check("gyro create", gyro != nullptr);
     if (gyro) {
         Check("gyro read", gyro->Read(&reading));
-        Check("gyro x", Near(reading.x, -0.007455f), reading.x, -0.007455f);
-        Check("gyro y", Near(reading.y, -0.01278f), reading.y, -0.01278f);
+        Check("gyro x", Near(reading.x, -0.01278f), reading.x, -0.01278f);
+        Check("gyro y", Near(reading.y, 0.007455f), reading.y, 0.007455f);
         Check("gyro z", Near(reading.z, 0.005325f), reading.z, 0.005325f);
     }
 
@@ -103,10 +107,67 @@ int main() {
     Check("magn create", magn != nullptr);
     if (magn) {
         Check("magn read", magn->Read(&reading));
-        Check("magn x", Near(reading.x, -8.7f, 0.01f), reading.x, -8.7f);
-        Check("magn y", Near(reading.y, -29.444f, 0.01f), reading.y, -29.444f);
+        // nikel mag mount: Android = (-raw_x, -raw_y, raw_z).
+        Check("magn x", Near(reading.x, 8.7f, 0.01f), reading.x, 8.7f);
+        Check("magn y", Near(reading.y, 29.444f, 0.01f), reading.y, 29.444f);
         Check("magn z", Near(reading.z, -136.8f, 0.05f), reading.z, -136.8f);
     }
+
+    // A non-identity DT matrix must override the board default.  Use a 180
+    // degree Z rotation and check that it wins over the built-in accel map.
+    Write(root / "iio:device0/in_mount_matrix", "-1, 0, 0; 0, -1, 0; 0, 0, 1");
+    auto accel_dt = nikel::sensors::IioSensor::Create(
+            nikel::sensors::IioKind::kAccelerometer, &error);
+    Check("accel dt create", accel_dt != nullptr);
+    if (accel_dt) {
+        Check("accel dt read", accel_dt->Read(&reading));
+        Check("accel dt x", Near(reading.x, 0.4431f), reading.x, 0.4431f);
+        Check("accel dt y", Near(reading.y, -0.2398f), reading.y, -0.2398f);
+        Check("accel dt z", Near(reading.z, 10.228f, 0.01f), reading.z, 10.228f);
+    }
+
+    // Portrait gravity in chip coordinates: the stock direction=3 mount has the
+    // chip +X axis pointing at the bottom of the phone, so a portrait phone
+    // gives raw (-1g, 0, 0) and Android must report gravity on +Y.
+    Write(root / "iio:device0/in_mount_matrix", "1, 0, 0; 0, 1, 0; 0, 0, 1");
+    Write(root / "iio:device0/in_accel_x_raw", "-16388");
+    Write(root / "iio:device0/in_accel_y_raw", "0");
+    Write(root / "iio:device0/in_accel_z_raw", "0");
+    auto portrait = nikel::sensors::IioSensor::Create(
+            nikel::sensors::IioKind::kAccelerometer, &error);
+    Check("portrait create", portrait != nullptr);
+    if (portrait) {
+        Check("portrait read", portrait->Read(&reading));
+        Check("portrait x", Near(reading.x, 0.0f, 0.01f), reading.x, 0.0f);
+        Check("portrait y", Near(reading.y, 9.8f, 0.01f), reading.y, 9.8f);
+        Check("portrait z", Near(reading.z, 0.0f, 0.01f), reading.z, 0.0f);
+    }
+
+    // Landscape (left edge down) gives raw chip +Y; Android reports gravity
+    // on +X.  The opposite landscape gives raw chip -Y and Android -X.
+    Write(root / "iio:device0/in_accel_x_raw", "0");
+    Write(root / "iio:device0/in_accel_y_raw", "16388");
+    auto landscape = nikel::sensors::IioSensor::Create(
+            nikel::sensors::IioKind::kAccelerometer, &error);
+    Check("landscape create", landscape != nullptr);
+    if (landscape) {
+        Check("landscape read", landscape->Read(&reading));
+        Check("landscape x", Near(reading.x, 9.8f, 0.01f), reading.x, 9.8f);
+        Check("landscape y", Near(reading.y, 0.0f, 0.01f), reading.y, 0.0f);
+        Check("landscape z", Near(reading.z, 0.0f, 0.01f), reading.z, 0.0f);
+    }
+
+    Write(root / "iio:device0/in_accel_y_raw", "-16388");
+    auto landscape_reverse = nikel::sensors::IioSensor::Create(
+            nikel::sensors::IioKind::kAccelerometer, &error);
+    Check("landscape reverse create", landscape_reverse != nullptr);
+    if (landscape_reverse) {
+        Check("landscape reverse read", landscape_reverse->Read(&reading));
+        Check("landscape reverse x", Near(reading.x, -9.8f, 0.01f), reading.x, -9.8f);
+        Check("landscape reverse y", Near(reading.y, 0.0f, 0.01f), reading.y, 0.0f);
+        Check("landscape reverse z", Near(reading.z, 0.0f, 0.01f), reading.z, 0.0f);
+    }
+
 
     auto light = nikel::sensors::IioSensor::Create(nikel::sensors::IioKind::kLight,
                                                    &error);

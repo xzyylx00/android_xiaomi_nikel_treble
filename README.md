@@ -36,9 +36,8 @@ HALs therefore run in the `init` domain.
 | Vibrator | working |
 | GPU | working |
 | Touch | working |
-|  Graphics | working |
+| Graphics | working |
 | Audio | working|
-| Touch | working |
 | Bluetooth HCI | working |
 | Wi-Fi | working |
 | Camera | working |
@@ -54,9 +53,14 @@ checkout):
 1. **GKI 6.6 source** — checkout `android15-6.6` at `aa8f225d` into `gki/`
    and apply `gk` (the file list is
    `modified-files.list`).
+2. **AOSP emulator vendor HALs** — the pure-software KeyMint, gatekeeper,
+   health, power, power.stats, vibrator, dumpstate and Bluetooth HCI HALs
+   plus their libraries, extracted from the Android 15 arm64 emulator
+   `vendor.img` (Apache-2.0).
 3. **SELinux precompiled policy** — compiled from the GSI's platform CIL
    with the host `secilc`; the script writes `precompiled_sepolicy` and the
    three hash files into `device/nikel/vendor-ramdisk/etc/selinux`.
+4. **The official ROM** — You may need to extract the hardware video decodec library if you want hardware video decodec.
 
 Environment variables (defaults in parentheses):
 

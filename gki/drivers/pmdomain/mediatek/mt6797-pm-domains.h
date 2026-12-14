@@ -38,6 +38,49 @@
 	}
 
 static const struct scpsys_domain_data scpsys_domain_data_mt6797[] = {
+	/*
+	 * VDEC / VENC (3.18 mtk-scpsys values).  MM (bit 3) is left on by the
+	 * display stack for the whole runtime, so these are deliberately not
+	 * modelled as its subdomains: registering MM here would let genpd
+	 * power it off at late init and kill the display.  The domains are
+	 * only registered when the DT has power-domain@0/@1 children, so this
+	 * data is inert until the codec DT change lands.
+	 */
+	[MT6797_POWER_DOMAIN_VDEC] = {
+		.name = "vdec",
+		.sta_mask = BIT(7),
+		.ctl_offs = 0x300,
+		.pwr_sta_offs = MT6797_SPM_PWR_STATUS,
+		.pwr_sta2nd_offs = MT6797_SPM_PWR_STATUS_2ND,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.spm_poweron_config = MT6797_SPM_POWERON_CONFIG,
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	[MT6797_POWER_DOMAIN_VENC] = {
+		.name = "venc",
+		.sta_mask = BIT(21),
+		.ctl_offs = 0x304,
+		.pwr_sta_offs = MT6797_SPM_PWR_STATUS,
+		.pwr_sta2nd_offs = MT6797_SPM_PWR_STATUS_2ND,
+		.sram_pdn_bits = GENMASK(11, 8),
+		.sram_pdn_ack_bits = GENMASK(15, 12),
+		.spm_poweron_config = MT6797_SPM_POWERON_CONFIG,
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
+	/* Audio AFE / ADDA power domain (3.18 mtk-scpsys values). */
+	[MT6797_POWER_DOMAIN_AUDIO] = {
+		.name = "audio",
+		.sta_mask = BIT(24),
+		.ctl_offs = 0x314,
+		.pwr_sta_offs = MT6797_SPM_PWR_STATUS,
+		.pwr_sta2nd_offs = MT6797_SPM_PWR_STATUS_2ND,
+		.sram_pdn_bits = GENMASK(11, 8),
+		.sram_pdn_ack_bits = GENMASK(15, 12),
+		.spm_poweron_config = MT6797_SPM_POWERON_CONFIG,
+		/* Keep it off until the AFE runtime-PM resumes it. */
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+	},
 	[MT6797_POWER_DOMAIN_MFG_ASYNC] = {
 		.name = "mfg_async",
 		.sta_mask = MT6797_PWR_STATUS_MFG_ASYNC,

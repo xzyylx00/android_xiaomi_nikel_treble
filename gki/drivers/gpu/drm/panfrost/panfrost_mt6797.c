@@ -7,14 +7,21 @@
  * domains first and has no LDO or protection step, so these callbacks
  * supply what comes before and after.
  *
- * Fixed point: VGPU at 1.0 V, the GPU mux on a running clock, no OPP table.
- * The MFGPLL is not touched.
+ * The GPU runs at one vendor OPP from the type-2 (M-bin) ladder, selected
+ * once before the domains come up: the MFGPLL is programmed to the matching
+ * rate and the FAN53555 VGPU rail is raised to the vendor voltage first.
+ * Runtime DVFS is deliberately not enabled; changing MFGPLL under a live
+ * GPU would need the vendor's UNIVPLL bypass and a drain, which the mainline
+ * clock/Panfrost path does not implement yet.
  */
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/math64.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -52,10 +59,21 @@
 #define MT6797_MT6351_VGPU_CON2		0x0618
 #define MT6797_MT6351_VGPU_SEL		99	/* 1.21875 V */
 
-#define MT6797_VGPU_UV			1000000
-#define MT6797_VGPU_UV_MAX		1013000
 #define MT6797_VGPU_LDO_UV		1218750
-#define MT6797_MAX_RATE			520000000
+#define MT6797_MAX_RATE			700000000
+#define MT6797_DEFAULT_RATE_KHZ		610000
+#define MT6797_VGPU_STEP_UV		12826	/* FAN53555 option-4 VSEL step */
+
+/*
+ * APMIXEDSYS MFGPLL_CON1: [26:24] post-divider field (postdiv = 1 << field),
+ * [20:0] 21-bit PCW.  The vendor type-2 ladder uses post-div 4 at >=250 MHz
+ * and post-div 8 below it.  Bit 31 is the self-clearing PCW change trigger.
+ */
+#define MT6797_APMIXED_MFGPLL_CON1	0x244
+#define MT6797_MFGPLL_PCW_MASK		GENMASK(20, 0)
+#define MT6797_MFGPLL_POSTDIV_SHIFT	24
+#define MT6797_MFGPLL_POSTDIV_MASK	GENMASK(26, 24)
+#define MT6797_MFGPLL_FIN		26000000
 
 static int mt6797_parent = 2;
 module_param_named(mt6797_parent, mt6797_parent, int, 0444);
@@ -72,6 +90,52 @@ MODULE_PARM_DESC(stop_before_power_late, "Stop after genpd MFG, before BG3D/prot
 static int mt6797_vgpu_ldo = 1;
 module_param_named(mt6797_vgpu_ldo, mt6797_vgpu_ldo, int, 0444);
 MODULE_PARM_DESC(mt6797_vgpu_ldo, "Enable the MT6351 BUCK_VGPU rail (default 1)");
+
+/*
+ * Vendor MT6797 type-2 (M-bin) GPU OPP ladder, mt_gpufreq_opp_tbl_e1_2 in
+ * drivers/misc/mediatek/base/power/mt6797/mt_gpufreq.c.  The voltages are the
+ * vendor's FAN53555 VSEL values (mV x 100 in that table): 603000 uV plus
+ * code * 12826 uV reproduces every point exactly.
+ *
+ * 500500 is the bring-up frequency rather than a vendor point; it shares the
+ * 1.0006 V rail with the vendor 520 MHz entry.
+ */
+struct mt6797_opp {
+	u32 khz;
+	u32 uv;
+};
+
+static const struct mt6797_opp mt6797_opps[] = {
+	{ 700000, 1128900 },	/* vendor idx 0 */
+	{ 610000, 1077600 },	/* vendor idx 1 */
+	{ 520000, 1000600 },	/* vendor idx 2 */
+	{ 500500, 1000600 },	/* mainline bring-up point */
+	{ 442500,  975000 },	/* vendor idx 3 */
+	{ 365000,  910800 },	/* vendor idx 4 */
+	{ 301500,  898000 },	/* vendor idx 5 */
+	{ 238000,  859500 },	/* vendor idx 6 */
+};
+
+/*
+ * Applied when the driver probes/binds, before the MFG domains are powered.
+ * 610 MHz is the vendor's "600M" sustainable point; 700 MHz is the vendor
+ * maximum for this bin.
+ */
+static int mt6797_rate_khz = MT6797_DEFAULT_RATE_KHZ;
+module_param_named(mt6797_rate_khz, mt6797_rate_khz, int, 0644);
+MODULE_PARM_DESC(mt6797_rate_khz,
+		 "MT6797 GPU clock in kHz (238000/301500/365000/442500/500500/520000/610000/700000, applied on probe; default 610000)");
+
+static const struct mt6797_opp *mt6797_opp_for_khz(u32 khz)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mt6797_opps); i++)
+		if (mt6797_opps[i].khz == khz)
+			return &mt6797_opps[i];
+
+	return NULL;
+}
 
 static const struct {
 	u32 reg;
@@ -90,6 +154,7 @@ struct panfrost_mt6797 {
 	struct regmap *infracfg;
 	struct regmap *mfg;
 	struct regmap *pwrap;
+	void __iomem *apmixed;
 	bool core_enabled;
 };
 
@@ -160,11 +225,46 @@ static int mt6797_enable_vgpu_ldo(struct device *dev, struct panfrost_mt6797 *mt
 	return 0;
 }
 
-static int mt6797_set_clocks(struct device *dev)
+static void mt6797_iounmap(void *addr)
 {
-	struct clk *sel, *parent, *sel_52m, *parent_52m;
+	iounmap(addr);
+}
+
+/*
+ * Program MFGPLL_CON1 directly, as the vendor mt_gpufreq code does.  The
+ * generic mtk_pll set_rate path cannot be used reliably here: "mfg-mfgpll"
+ * in the GPU node is the 1:1 mfgpll_ck fixed factor, and a rate request on
+ * it does not change the hardware on this PLL.  The mux is parked on
+ * syspll_d3 while this runs, so MFGPLL is not feeding the GPU during the
+ * change.  Returns the rate the register now describes.
+ */
+static unsigned long mt6797_mfgpll_program(struct panfrost_mt6797 *mt, u32 khz)
+{
+	u32 postdiv = khz >= 250000 ? 4 : 8;
+	u64 pcw = (u64)khz * 1000 * postdiv << 14;
+	u32 val;
+
+	do_div(pcw, MT6797_MFGPLL_FIN);
+
+	val = readl(mt->apmixed + MT6797_APMIXED_MFGPLL_CON1);
+	val &= ~(MT6797_MFGPLL_POSTDIV_MASK | MT6797_MFGPLL_PCW_MASK);
+	val |= ((ffs(postdiv) - 1) << MT6797_MFGPLL_POSTDIV_SHIFT) | (u32)pcw;
+	writel(val, mt->apmixed + MT6797_APMIXED_MFGPLL_CON1);
+	writel(val | BIT(31), mt->apmixed + MT6797_APMIXED_MFGPLL_CON1);
+	udelay(50);
+
+	val = readl(mt->apmixed + MT6797_APMIXED_MFGPLL_CON1) &
+	      MT6797_MFGPLL_PCW_MASK;
+	return (unsigned long)div_u64((u64)MT6797_MFGPLL_FIN * val, 1ULL << 14) /
+	       postdiv;
+}
+
+static int mt6797_set_clocks(struct device *dev, struct panfrost_mt6797 *mt,
+			     const struct mt6797_opp *opp)
+{
+	struct clk *sel, *parent, *sel_52m, *parent_52m, *park;
 	const char *parent_name;
-	unsigned long rate;
+	unsigned long actual = 0, rate, want;
 	int ret;
 
 	switch (mt6797_parent) {
@@ -197,12 +297,29 @@ static int mt6797_set_clocks(struct device *dev)
 		return dev_err_probe(dev, ret, "failed to set the 52M parent\n");
 
 	if (mt6797_parent == 2) {
-		ret = clk_set_rate(parent, 500500000);
+		want = (unsigned long)opp->khz * 1000;
+
+		park = devm_clk_get(dev, "mfg-syspll-d3");
+		if (IS_ERR(park))
+			return PTR_ERR(park);
+
+		/* Park the GPU mux (vendor UNIVPLL bypass) before MFGPLL change. */
+		ret = clk_set_parent(sel, park);
 		if (ret)
-			return dev_err_probe(dev, ret, "failed to set the mfgpll rate\n");
+			return dev_err_probe(dev, ret,
+					     "failed to park the GPU clock mux\n");
+
 		ret = clk_prepare_enable(parent);
 		if (ret)
-			return dev_err_probe(dev, ret, "failed to enable the mfgpll\n");
+			return dev_err_probe(dev, ret,
+					     "failed to enable the mfgpll\n");
+
+		actual = mt6797_mfgpll_program(mt, opp->khz);
+		dev_info(dev, "mt6797: MFGPLL %u kHz -> %lu Hz\n",
+			 opp->khz, actual);
+		if (actual + 1000000 < want || actual > want + 1000000)
+			dev_warn(dev, "mt6797: MFGPLL readback %lu Hz, wanted %lu Hz\n",
+				 actual, want);
 	}
 
 	ret = clk_set_parent(sel, parent);
@@ -219,8 +336,11 @@ static int mt6797_set_clocks(struct device *dev)
 	rate = clk_get_rate(sel);
 	if (!rate || rate > MT6797_MAX_RATE)
 		return dev_err_probe(dev, -ERANGE, "GPU clock at %lu Hz\n", rate);
+	if (mt6797_parent == 2 && actual > MT6797_MAX_RATE)
+		return dev_err_probe(dev, -ERANGE, "MFGPLL at %lu Hz\n", actual);
 
-	dev_info(dev, "mt6797: GPU clock %lu Hz, 52M clock %lu Hz\n", rate,
+	dev_info(dev, "mt6797: GPU clock %lu Hz (%u kHz OPP), 52M clock %lu Hz\n",
+		 mt6797_parent == 2 ? actual : rate, opp->khz,
 		 clk_get_rate(sel_52m));
 	return 0;
 }
@@ -283,10 +403,13 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 {
 	struct device *dev = pfdev->dev;
 	struct device_node *np = dev->of_node;
+	struct device_node *ap;
 	struct reset_control *rstc;
 	struct panfrost_mt6797 *mt;
 	struct clk *core;
+	const struct mt6797_opp *opp;
 	u32 en;
+	u32 vsel;
 	int ret;
 
 	mt = devm_kzalloc(dev, sizeof(*mt), GFP_KERNEL);
@@ -311,6 +434,17 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	if (IS_ERR(mt->mfg))
 		return PTR_ERR(mt->mfg);
 
+	ap = of_find_compatible_node(NULL, NULL, "mediatek,mt6797-apmixedsys");
+	if (!ap)
+		return dev_err_probe(dev, -ENODEV, "no APMIXEDSYS node\n");
+	mt->apmixed = of_iomap(ap, 0);
+	of_node_put(ap);
+	if (!mt->apmixed)
+		return dev_err_probe(dev, -ENOMEM, "failed to map APMIXEDSYS\n");
+	ret = devm_add_action_or_reset(dev, mt6797_iounmap, mt->apmixed);
+	if (ret)
+		return ret;
+
 	rstc = reset_control_get_exclusive(dev, NULL);
 	if (IS_ERR(rstc))
 		return PTR_ERR(rstc);
@@ -326,20 +460,43 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	}
 	dev_info(dev, "mt6797: VGPU inherited at %d uV\n", ret);
 
-	/* The vendor's 500 MHz point is 1.0006 V; never rely on inheritance. */
-	ret = regulator_set_voltage(mt->vgpu, MT6797_VGPU_UV,
-				    MT6797_VGPU_UV_MAX);
-	if (ret) {
-		dev_err_probe(dev, ret, "failed to set VGPU to %d-%d uV\n",
-			      MT6797_VGPU_UV, MT6797_VGPU_UV_MAX);
+	opp = mt6797_opp_for_khz((u32)mt6797_rate_khz);
+	if (!opp) {
+		dev_err_probe(dev, -EINVAL,
+			      "unsupported mt6797_rate_khz=%d (238000/301500/365000/442500/500500/520000/610000/700000)\n",
+			      mt6797_rate_khz);
 		goto err_put_reset;
 	}
-	dev_info(dev, "mt6797: VGPU set to %d uV\n",
-		 regulator_get_voltage(mt->vgpu));
+
+	/*
+	 * Use the vendor voltage for the chosen OPP; a +/- half-step window
+	 * makes the linear FAN53555 map land on the nearest VSEL code instead
+	 * of rounding every request up one 12.826 mV step.
+	 */
+	ret = regulator_set_voltage(mt->vgpu,
+				    opp->uv - MT6797_VGPU_STEP_UV / 2,
+				    opp->uv + MT6797_VGPU_STEP_UV / 2);
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to set VGPU for %u kHz (%u uV)\n",
+			      opp->khz, opp->uv);
+		goto err_put_reset;
+	}
+	vsel = regulator_get_voltage(mt->vgpu);
+	if ((int)vsel < 0) {
+		ret = (int)vsel;
+		dev_err_probe(dev, ret, "failed to read back VGPU voltage\n");
+		goto err_put_reset;
+	}
+	dev_info(dev, "mt6797: VGPU set to %d uV for %u kHz OPP (%u uV)\n",
+		 (int)vsel, opp->khz, opp->uv);
+	if (vsel + MT6797_VGPU_STEP_UV < opp->uv ||
+	    vsel > opp->uv + MT6797_VGPU_STEP_UV)
+		dev_warn(dev, "mt6797: VGPU %u uV is not the %u uV OPP point\n",
+			 vsel, opp->uv);
 
 	mt6797_log_inherited(dev, mt);
 
-	ret = mt6797_set_clocks(dev);
+	ret = mt6797_set_clocks(dev, mt, opp);
 	if (ret)
 		goto err_put_reset;
 
