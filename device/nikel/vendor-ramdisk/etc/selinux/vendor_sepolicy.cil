@@ -1,2 +1,130 @@
-# nikel: vendor policy is empty (no vendor HALs); policy is precompiled
-# against the GSI platform CIL.  See docs/GSI-SELINUX.md.
+; nikel incremental policies for boot-time enforcing.
+;
+; Vendor binaries are shipped on the ramdisk without vendor_file_contexts, so
+; they execute in init's domain.  Keep init, vendor_init and the debug su
+; domain permissive for now: the vendor HALs and the boot-time setup scripts
+; keep working, while app domains -- including the untrusted_app netlink
+; boundaries that NativeTest checks -- are enforced.
+(typepermissive init)
+(typepermissive vendor_init)
+(typepermissive su)
+
+; The vendor camera provider registers .../ICameraProvider/external/0, but the
+; GSI service_contexts tables do not know that instance name (a vendor image
+; normally supplies it), so servicemanager falls back to
+; default_android_service.  cameraserver only needs to find the name; the
+; binder node itself belongs to the (permissive) init domain.
+(allow cameraserver default_android_service (service_manager (find)))
+
+; SetupSelinux calls security_setenforce(true) *before* it restores the label
+; of /system/bin/init.  That restorecon (and the file_contexts load behind it)
+; runs in the kernel domain on the overlayfs root.  Resolving an overlayfs
+; inode's label reads security.selinux from its real (lower or copied-up)
+; inode, and SELinux's inode_getxattr hook requires FILE__GETATTR on that
+; inode.  The first stage touched files/dirs/symlinks of several GSI types
+; before policy load (system_file, property_contexts_file, sepolicy_file,
+; system_linker_exec, apexd_exec, system_bootstrap_lib_file, vendor_file
+; symlinks, tmpfs upper copies, /init); without getattr the kernel domain
+; cannot initialise those overlay labels, path lookups fail with EACCES, the
+; pre-transition restorecon is skipped, /system/bin/init stays mislabelled and
+; the kernel domain never transitions to init.  Grant getattr on all file
+; types for the bootstrap kernel domain; directory search remains limited to
+; the paths SetupSelinux needs.
+(allow kernel system_file (dir (search)))
+(allow kernel file_type (file (getattr)))
+(allow kernel file_type (dir (getattr)))
+(allow kernel file_type (lnk_file (getattr)))
+; tmpfs is an fs_type, not a file_type, so the overlay upper layer needs its
+; own getattr rule; /bootstrap-apex is the other overlay mountpoint inode.
+(allow kernel tmpfs (file (getattr)))
+(allow kernel tmpfs (dir (getattr)))
+(allow kernel apex_mnt_dir (dir (getattr)))
+
+; First-stage init mounts devtmpfs on /dev, so the /dev superblock is labelled
+; device.  Stock policy only grants dev_type -> tmpfs associate; relabelling
+; /dev nodes/sockets/symlinks from init therefore fails the filesystem
+; associate check (source is the *new* label type, e.g. lmkd_socket or
+; boringssl_self_test_marker, which cannot be rescued by permissive init).
+; Grant associate for every file_type on the devtmpfs superblock, and allow
+; tmpfs labels on the labeledfs superblock used by the GSI /mnt directories.
+(allow file_type device (filesystem (associate)))
+(allow dev_type device (filesystem (associate)))
+(allow tmpfs labeledfs (filesystem (associate)))
+
+; Keep the first-stage /cache log child (still in kernel domain) working after
+; enforcement is turned on; /dev nodes are initially labelled device and later
+; become kmsg_device / block_device.
+(allow kernel kmsg_device (chr_file (read)))
+(allow kernel block_device (blk_file (write)))
+(allow kernel device (chr_file (read)))
+(allow kernel device (blk_file (write)))
+
+; /dev/mmcblk0rpmb is created by devtmpfs as a char device but is labelled
+; block_device with the flat /dev rules above; apexd scans it for RPMB info.
+(allow apexd block_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+
+; SurfaceFlinger reads /sys/.../uevent under enforcing (stock GSI leaves
+; sysfs_gpu only); without it it aborts and restarts in a loop.
+(allow surfaceflinger sysfs (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow surfaceflinger sysfs (file (ioctl read getattr lock map open watch watch_reads)))
+(allow surfaceflinger sysfs (lnk_file (read getattr open)))
+
+; Let the first-stage console child snapshot the full kernel log to /cache.
+(allow kernel self (system (syslog_read)))
+
+; Vendor binaries/scripts on the ramdisk carry plain file labels
+; (vendor_file/system_file/shell_exec) rather than per-HAL *_exec types, so
+; init cannot compute a service domain transition and refuses to start them.
+; Route those executable labels to the already-permissive vendor_init domain so
+; the vendor HALs and vendor shell scripts start while app domains stay
+; enforced.
+(typetransition init vendor_file process vendor_init)
+(typetransition init system_file process vendor_init)
+(typetransition init shell_exec process vendor_init)
+(typetransition init rootfs process vendor_init)
+
+; Vendor HALs run in the permissive vendor_init domain; platform clients
+; (surfaceflinger, audioserver, system_server, ...) are enforced and still need
+; binder/fd permission to call them.
+(allow coredomain vendor_init (binder (call transfer)))
+(allow coredomain vendor_init (fd (use)))
+
+; The panfrost GPU uevent node lives under the platform device path rather than
+; /sys/class/gpu; label that subtree sysfs_gpu so EGL/RenderThread clients can
+; read it under enforcing.
+(genfscon sysfs "/devices/platform/soc/13040000.gpu" (u object_r sysfs_gpu ((s0) (s0))))
+
+; Vendor property areas are otherwise unreadable by enforced platform clients
+; that query our vendor properties (EGL, system_server, zygote, audio, codecs).
+(allow domain vendor_default_prop (file (read open getattr map)))
+(allow domain wifi_hal_prop (file (read open getattr map)))
+(allow domain custom_version_prop (file (read open getattr map)))
+(allow domain misctrl_prop (file (read open getattr map)))
+
+; The boot_completed action runs /system/bin/mount (toybox/toolbox domain) to
+; remount /vendor read-only.
+(allow toolbox rootfs (filesystem (remount)))
+
+; Clients allowed to read the GPU uevent file also need to traverse the
+; platform GPU sysfs directory itself.
+(allow appdomain sysfs_gpu (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow system_server sysfs_gpu (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow bootanim sysfs_gpu (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow surfaceflinger sysfs_gpu (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow zygote sysfs_gpu (dir (ioctl read getattr lock open watch watch_reads search)))
+
+; system_server monitors/signals the vendor_init-hosted HALs and uses pipes to
+; the vendor command helpers.
+(allow system_server vendor_init (process (signal sigkill sigstop signull getsched setsched getattr getpgid)))
+(allow system_server vendor_init (fifo_file (read write getattr ioctl)))
+
+; Media codecs/extractors read vendor configuration/libraries under enforcing.
+(allow mediaswcodec vendor_file (file (ioctl read getattr lock map open watch watch_reads)))
+(allow mediaextractor vendor_file (file (ioctl read getattr lock map open watch watch_reads)))
+
+; The kernel firmware loader reads /vendor/firmware/WMT_SOC.cfg while
+; insmod'ing the MTK connectivity drivers (mtk_wmt); without read/search it
+; gets EACCES (-13) and WiFi/BT modules never load.
+(allow kernel vendor_file (dir (search open read getattr)))
+(allow kernel vendor_file (file (ioctl read getattr lock map open watch watch_reads)))
+(allow kernel vendor_file (lnk_file (read getattr open)))

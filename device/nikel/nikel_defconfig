@@ -537,7 +537,7 @@ CONFIG_ARM64_CONTPTE=y
 #
 # Boot options
 #
-CONFIG_CMDLINE="console=ttyS0,921600n1 earlycon root=/dev/ram rdinit=/init panic=5 log_buf_len=16M maxcpus=8 mitigations=off audit=0 printk.devkmsg=on loglevel=4 fw_devlink=permissive softlockup_panic=1 hung_task_panic=1 clk_ignore_unused pd_ignore_unused androidboot.hardware=mt6797 androidboot.selinux=permissive androidboot.verifiedbootstate=orange androidboot.force_normal_boot=1"
+CONFIG_CMDLINE="console=ttyS0,921600n1 earlycon root=/dev/ram rdinit=/init panic=5 log_buf_len=16M maxcpus=8 mitigations=off audit=0 printk.devkmsg=on loglevel=4 fw_devlink=permissive softlockup_panic=1 hung_task_panic=1 clk_ignore_unused pd_ignore_unused androidboot.hardware=mt6797 androidboot.selinux=enforcing enforcing=1 androidboot.verifiedbootstate=orange androidboot.force_normal_boot=1"
 # CONFIG_CMDLINE_FROM_BOOTLOADER is not set
 # CONFIG_CMDLINE_EXTEND is not set
 CONFIG_CMDLINE_FORCE=y

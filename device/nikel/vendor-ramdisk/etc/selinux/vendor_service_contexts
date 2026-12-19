@@ -1,0 +1,5 @@
+# Vendor AIDL/HIDL instance names that are not in the GSI plat/system_ext
+# tables.  (The bluetooth audio sysbta instance is already labeled by
+# /system_ext/etc/selinux/system_ext_service_contexts.)
+android.hardware.camera.provider.ICameraProvider/external/0 u:object_r:hal_camera_service:s0
+mapper/nikel u:object_r:hal_graphics_mapper_service:s0

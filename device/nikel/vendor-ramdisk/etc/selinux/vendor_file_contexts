@@ -1,0 +1,20 @@
+# Device nodes created by the panfrost DRM driver.  The GSI plat
+# file_contexts has no /dev/dri rule, so under enforcing ueventd labels
+# the nodes "device" and surfaceflinger/system_server cannot open them.
+/dev/dri(/.*)? u:object_r:gpu_device:s0
+
+# devtmpfs creates the real loop device nodes at /dev/loopN (the GSI only
+# labels /dev/block/loopN), so apexd opening the /dev/block/loopN symlink hit
+# the generic device label.  Give the real nodes the loop_device type.
+/dev/loop[0-9]* u:object_r:loop_device:s0
+
+# First-stage devtmpfs puts the real device nodes at flat /dev names; the GSI
+# labels only /dev/block/*.  Label the real dm control and mmc block nodes so
+# apexd's dm-device setup and device scan succeed under enforcing.
+/dev/mapper/control u:object_r:dm_device:s0
+/dev/mmcblk[0-9]+.* u:object_r:block_device:s0
+
+# These are bind-mounted into /apex/com.android.media.swcodec/lib64 at
+# boot; mediaswcodec may execute/map them via same_process_hal_file.
+/vendor/lib64/nikel-swcodec(/.*)? u:object_r:same_process_hal_file:s0
+/vendor/lib32/nikel-swcodec(/.*)? u:object_r:same_process_hal_file:s0

@@ -1617,7 +1617,7 @@ static void cache_dump_full(void)
 static void console_handoff(void)
 {
 	long pid;
-	char buf[2048];
+	static char buf[8192];
 	int i, n;
 
 	pid = sc5(SYS_clone, 17 /*SIGCHLD*/, 0, 0, 0, 0);
@@ -1640,16 +1640,22 @@ static void console_handoff(void)
 	 * before it is read.  p28 is not used as a filesystem on this GSI. */
 	cache_open_append();
 	for (i = 0;; i++) {
-		n = kmsg_pull(buf, sizeof(buf) - 512);
-		if (n > 0) {
+		int drained = 0;
+		/* Drain the whole backlog each pass; otherwise the 1 s
+		 * pacing leaves /cache far behind and a quick failure loses
+		 * its early log. */
+		while ((n = kmsg_pull(buf, sizeof(buf) - 512)) > 0) {
 			ring_add(buf, n);
 			/* p28 is the reliable channel: write it before any
 			 * USB work so a wedged ACM endpoint cannot stall the
 			 * log. */
 			if (cache_fd >= 0)
 				cache_append(buf, n);
+			drained = 1;
+		}
+		if (drained) {
 			if ((i % 3) == 0)
-				gser_service(buf, n);
+				gser_service(buf, 0);
 		} else if ((i % 3) == 0) {
 			gser_service(0, 0);
 		}
@@ -2028,6 +2034,8 @@ static void filter_init_rc(void)
 			 * raced it and saw an empty /apex.  init's exec waits and
 			 * init already has the required capabilities. */
 			const char *m =
+				"    restorecon_recursive /dev\n"
+				"    restorecon_recursive /vendor\n"
 				"    write /dev/kmsg NIKEL_APEXD_EXEC\n"
 				"    exec -- /system/bin/apexd --bootstrap\n"
 				"    write /dev/kmsg NIKEL_APEXD_EXEC_DONE\n";

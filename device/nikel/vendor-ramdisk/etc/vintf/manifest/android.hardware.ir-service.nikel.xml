@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    android.hardware.ir AIDL v1 (IConsumerIr/default).
+
+    The service binary is built against the frozen android.hardware.ir API
+    version 1 and getInterfaceVersion() returns 1.  This fragment must be
+    present under /vendor/etc/vintf/manifest/ when servicemanager starts; a
+    vintf-stable AIDL service added later is rejected by servicemanager with
+    "VINTF declaration error".  See device/nikel/hals/ir/README.md.
+-->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.ir</name>
+        <version>1</version>
+        <fqname>IConsumerIr/default</fqname>
+    </hal>
+</manifest>

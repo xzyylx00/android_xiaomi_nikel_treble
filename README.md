@@ -34,6 +34,7 @@ HALs therefore run in the `init` domain.
 | Buttons  | working |
 | Flashlight | working |
 | Vibrator | working |
+| IR blaster | working |
 | GPU | working |
 | Touch | working |
 | Graphics | working |
