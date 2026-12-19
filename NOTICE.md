@@ -14,6 +14,7 @@ are produced locally by `scripts/prepare-vendor-ramdisk.sh`.
   GPL-2.0.
 - Board code in `device/nikel/` (first-stage init, device tree, drivers) is
   provided under GPL-2.0 to match the kernel.
+- Skyward recovery code is AGPL-3.0
 
 ## Userspace / system image
 
@@ -47,10 +48,11 @@ The following sources were consulted:
 
 ## Tools
 
-- OpenCode — the agent harness used for this work.
-- DeepSeek V4.1 Flash 1017 — the model used (see `AI-ATTRIBUTION.md`).
+- OpenCode | Deepseek Harness — the agent harness used for this work.
+- DeepSeek V4.1 Flash 1214 — the model used (see `AI-ATTRIBUTION.md`).
 - Clang/LLVM prebuilt, `dtc`, `cpio`, e2fsprogs `debugfs`, `secilc`,
   Python 3.
+- Rust toolchain — to build skyward recovery.
 
 ## No warranty
 

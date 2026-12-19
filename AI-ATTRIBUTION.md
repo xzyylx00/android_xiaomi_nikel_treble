@@ -6,21 +6,15 @@ wrote, so the provenance of the code is unambiguous.
 
 ## AI assistant
 
-- **Model:** DeepSeek V4.1 Flash 1017
+- **Model:** DeepSeek V4.1 Flash 1214
 - **Provider / model ID:** `opencode-go` / `deepseek-v4.1-flash`
-- **Harness:** OpenCode (Code Mode: shell, file editing, search)
-- **Period:** the November 2026 bring-up sessions
+- **Harness:** OpenCode | Deepseek Harness
 
 ## Files written by the AI
 
-All files in `device/nikel/` except `mt6797-nikel-full.dts` (vendor
-reference) and `live-hybrid-mmc.dts` (vendor DT that the AI edited), all of
-`gki/` (AI edits to the kernel), `scripts/` and `tools/` (AI-written), `build.sh`, `README.md`, and this file. `LICENSE` and `COPYING` are the standard GPL-2.0 texts;
-`NOTICE.md` lists the third-party inputs.
-
 Third-party code that was **not** written by the AI: the Linux/GKI kernel
 (GPL-2.0), the AOSP/emulator HAL binaries extracted at build-input time
-(Apache-2.0), and the vendor MediaTek/Xiaomi sources that were read for
+(Apache-2.0), the Skyward recovery (AGPL-3.0), and the vendor MediaTek/Xiaomi sources that were read for
 reference and are not copied here.
 
 ## Verification and disclaimer

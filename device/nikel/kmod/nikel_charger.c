@@ -9,6 +9,7 @@
  *
  *   - clears the fault bits (write-1-to-clear),
  *   - disables the watchdog,
+ *   - caps the charge voltage at 4.2 V for third-party batteries,
  *   - makes sure charging is enabled (no OTG, no HIZ),
  *   - exposes status/online/limits through power_supply,
  *   - re-clears faults every few seconds in case the charger re-arms.
@@ -42,6 +43,12 @@
 
 #define BQ_VREG_BASE_UV	3504000
 #define BQ_VREG_STEP_UV	   16000
+/*
+ * Third-party batteries are 4.2 V cells, while the stock high-voltage
+ * battery is charged at 4.4 V.  BQ24296 programs VREG in 16 mV steps, so
+ * 4.192 V is the highest setting that does not exceed 4.2 V.
+ */
+#define BQ_VREG_CAP_UV	4192000
 #define BQ_ICHG_BASE_UA	 512000
 #define BQ_ICHG_STEP_UA	  64000
 
@@ -68,6 +75,30 @@ static void bq_clear_faults(struct nikel_chg *chg)
 	bq_wr(chg->client, BQ_REG_FAULT, 0xff);
 }
 
+/*
+ * Keep the charger's constant-voltage target below 4.2 V.  The stock
+ * bootloader may configure the high-voltage 4.4 V setting for the original
+ * battery; rewrite REG04 when it does not match the cap.
+ */
+static int bq_set_voltage_cap(struct nikel_chg *chg)
+{
+	struct i2c_client *c = chg->client;
+	unsigned int idx = (BQ_VREG_CAP_UV - BQ_VREG_BASE_UV) /
+			   BQ_VREG_STEP_UV;
+	int v;
+
+	if (idx > 0x3f)
+		idx = 0x3f;
+
+	v = bq_rd(c, BQ_REG_VOLTAGE);
+	if (v < 0)
+		return v;
+	if ((((unsigned int)v >> 2) & 0x3f) == idx)
+		return 0;
+
+	return bq_wr(c, BQ_REG_VOLTAGE, (v & ~0xfc) | (idx << 2));
+}
+
 static void bq_work(struct work_struct *work)
 {
 	struct nikel_chg *chg = container_of(to_delayed_work(work),
@@ -76,6 +107,10 @@ static void bq_work(struct work_struct *work)
 
 	if (fault > 0 && (fault & BQ_FAULT_WDT))
 		bq_clear_faults(chg);
+
+	if (bq_set_voltage_cap(chg) < 0)
+		dev_warn_ratelimited(&chg->client->dev,
+				     "bq24296: failed to enforce 4.192 V charge cap\n");
 
 	schedule_delayed_work(&chg->work, msecs_to_jiffies(5000));
 }
@@ -181,12 +216,25 @@ static int bq_probe(struct i2c_client *client)
 		return -ENOMEM;
 	chg->client = client;
 
-	/* Clear faults, disable the watchdog, keep charging enabled. */
+	/*
+	 * Clear faults, disable the watchdog, then cap VREG before ensuring
+	 * charging is enabled.  If the cap cannot be programmed, leave the
+	 * charger disabled rather than risk overcharging a 4.2 V battery.
+	 */
 	bq_clear_faults(chg);
 	v = bq_rd(client, BQ_REG_TIMER);
 	if (v >= 0) {
 		v &= ~BQ_TIMER_WDT_MASK;
 		bq_wr(client, BQ_REG_TIMER, v);
+	}
+	if (bq_set_voltage_cap(chg) < 0) {
+		v = bq_rd(client, BQ_REG_POWER_ON);
+		if (v >= 0) {
+			v &= ~BQ_POWER_ON_CHG;
+			bq_wr(client, BQ_REG_POWER_ON, v);
+		}
+		return dev_err_probe(&client->dev, -EIO,
+				     "cannot set 4.2 V charge voltage cap; charging disabled\n");
 	}
 	v = bq_rd(client, BQ_REG_POWER_ON);
 	if (v >= 0) {
@@ -194,6 +242,7 @@ static int bq_probe(struct i2c_client *client)
 		v &= ~BQ_POWER_ON_OTG;
 		bq_wr(client, BQ_REG_POWER_ON, v);
 	}
+	dev_info(&client->dev, "charge voltage capped at 4192 mV (<= 4.2 V)\n");
 
 	cfg.drv_data = chg;
 	cfg.fwnode = dev_fwnode(&client->dev);

@@ -4,7 +4,8 @@ Bring-up of the Xiaomi Redmi Note 4 (`nikel`, MediaTek MT6797 / Helio X20)
 as a **GKI-favoured Treble** device: Android Common Kernel 6.6.144 with a
 board config, DT + loadable modules, and an unmodified stock **LineageOS
 22.2 arm64 GSI** (Android 15). This is **not** a certified GKI/KMI build and
-**no GKI KMI support is claimed**.
+**no GKI KMI support is claimed**. This repository also contains the Skyward
+recovery source code. Their code are redistributed in its own License.
 
 ## Compatibility
 
@@ -19,11 +20,7 @@ board config, DT + loadable modules, and an unmodified stock **LineageOS
 
 Other Android 15 arm64 GSIs that implement the same framework matrix should work, provided
 they are flashed unmodified and mounted read-only.
-
-Current built kernel includes KernelSU shims. KernelSU loaded as LKM.
-
-SELinux runs permissive because the GSI ships no vendor policy; the vendor
-HALs therefore run in the `init` domain.
+Current built kernel includes KernelSU shims. KernelSU loadable as LKM.
 
 | Area | State |
 |---|---|
@@ -44,6 +41,7 @@ HALs therefore run in the `init` domain.
 | Camera | working |
 | USB | partial (Host mode untested) |
 | SDCard | working (untested) | 
+| SELinux | enforcing |
 
 ## Binary inputs
 
@@ -62,6 +60,7 @@ checkout):
    with the host `secilc`; the script writes `precompiled_sepolicy` and the
    three hash files into `device/nikel/vendor-ramdisk/etc/selinux`.
 4. **The official ROM** — You may need to extract the hardware video decodec library if you want hardware video decodec.
+5. **A usable TWRP image** — That is only required by building skyward recovery.
 
 Environment variables (defaults in parentheses):
 
@@ -125,3 +124,4 @@ build artifacts are redistributed here.
 - [SustemFox/nikel-linux-build](https://github.com/SustemFox/nikel-linux-build)
 - [RM4-Nikel](https://github.com/RM4-Nikel)
 - [Liangxm2003](https://github.com/Liangxm2003)
+- [kirklin/skyward](https://github.com/kirklin/skyward)

@@ -1,0 +1,2 @@
+# Kept empty on purpose: the USB gadget is configured in init.rc so the
+# Android 6 init from TWRP does not touch the removed /sys/class/android_usb.

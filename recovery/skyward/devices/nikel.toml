@@ -1,0 +1,41 @@
+[device]
+codename = "nikel"
+brand = "Xiaomi"
+model = "Redmi Note 4"
+# Nikel is a legacy MTK A-only device: no slots, no dynamic super, no AVB.
+ab = false
+soc = { hans = "联发科 Helio X20", hant = "聯發科 Helio X20", en = "MediaTek Helio X20" }
+os_version_prop = "ro.build.display.id"
+
+[display]
+width = 1080
+height = 1920
+density = 480
+diagonal = 5.5
+corner_radius = 0
+# The 6.6 port has no DRM/KMS display driver; LK leaves a simple framebuffer
+# at /dev/fb0 (1080x1920, 32 bpp).
+backend = "fbdev"
+
+[modules]
+# Recovery-side modules live in the initramfs. The minimal recovery kernel
+# builds the essential drivers in, and any remaining ones are loaded by the
+# first-stage init before Skyward starts.
+sources = ["/lib/modules"]
+load = []
+
+[partitions]
+mounted = []
+
+[backup]
+efs = ["nvram", "nvdata", "proinfo", "protect1", "protect2"]
+data_skipped = []
+
+[wipe]
+logs = []
+
+[haptics]
+# The MT6351 PMIC vibrator is a timed_output node with a fixed voltage;
+# Skyward maps the vibration slider to the buzz length.
+timed_output = "/sys/class/timed_output/vibrator/enable"
+strength = { lightest = 0.15, strongest = 1.0 }
