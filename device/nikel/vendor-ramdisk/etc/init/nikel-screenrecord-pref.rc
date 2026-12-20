@@ -1,0 +1,10 @@
+# Force SystemUI's screen recorder off HEVC once its prefs exist (the MT6797
+# port has no usable HEVC encoder; AVC uses the working software encoder).
+service nikel-screenrecord-pref /system/bin/sh /vendor/bin/nikel-screenrecord-pref.sh
+    user root
+    group root
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start nikel-screenrecord-pref

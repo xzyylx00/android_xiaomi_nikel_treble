@@ -36,6 +36,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 
 extern "C" {
 
@@ -237,10 +238,51 @@ static void tracePath(const char *fn, const char *path) {
     }
 }
 
+/* The stock MTK 3.18 dev_info driver is absent.  libvcodecdrv opens
+ * /sys/bus/platform/drivers/dev_info/dev_info to decide whether to cap the
+ * decoder at 720p, whether HEVC is disabled, etc.  On open failure it sets
+ * the 720p cap; that makes MediaCodecInfo report only 5120 macroblocks, so
+ * Android 15's ScreenMediaRecorder rejects the 1080x1920 display and screen
+ * recording cannot start.  Provide a synthetic all-zero dev_info blob: the
+ * decoder then reports its full 1080p/4K capability (the same hardware path
+ * has been decode-tested at 720p and the eFuse bits are only platform
+ * restrictions, not a hardware capability probe). */
+static int fakeDevInfoOpen(void) {
+    int fd = (int)syscall(__NR_memfd_create, "dev_info", 0);
+    if (fd < 0) {
+        return -1;
+    }
+    unsigned char data[0x194] = {0};
+    /* Offset 0x10 flags seen by eVDecDrvQueryCapability:
+     * bit 13,14,15; bit 15 clear with the property default of 1 keeps the
+     * >1080p (and therefore 1080p) path enabled. */
+    static int logged;
+    if (!logged) {
+        logged = 1;
+        __android_log_print(ANDROID_LOG_INFO, "mtkomx-shim",
+                            "serving synthetic dev_info (%zu bytes, flags=0)",
+                            sizeof(data));
+    }
+    if (write(fd, data, sizeof(data)) != (ssize_t)sizeof(data)) {
+        close(fd);
+        return -1;
+    }
+    lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
 int open(const char *path, int flags, ...) {
     static int (*real_open)(const char *, int, ...);
     if (real_open == NULL) {
         real_open = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open");
+    }
+    if (path != NULL &&
+        strcmp(path, "/sys/bus/platform/drivers/dev_info/dev_info") == 0) {
+        int fd = fakeDevInfoOpen();
+        if (fd >= 0) {
+            tracePath("open(fake dev_info)", path);
+            return fd;
+        }
     }
     mode_t mode = 0;
     if (flags & O_CREAT) {

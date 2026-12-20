@@ -39,16 +39,12 @@
  *
  * sysfs: /sys/class/backlight/nikel/{brightness,max_brightness}
  *
- * PROBE-ONLY BUILD: this driver is a fixed-brightness backlight.  The DCS
- * write happens exactly once, from probe, while LK's video mode is still
- * settling.  Runtime DSI writes are unsafe on this port: the bootloader
- * leaves DSI0 running and Linux has no DSI0 interrupt handler, so a
- * userspace/framework write to the VM command window can wedge the SoC.
- * update_status() therefore never touches DSI or GPIO, and the brightness
- * attributes are read-only (0444).  brightness always reads the fixed
- * NK_DEFAULT_BRIGHTNESS value.  The stock DT's default-brightness = 128 is
- * deliberately ignored; the compiled value wins.  Do not deploy the Lights
- * HAL until a safe DSI command path exists.
+ * Runtime brightness changes go through the same polled VM-command
+ * sequence the first-stage display bring-up uses: program VM_CMD_CON,
+ * clear VM_CMD_DONE, pulse VM_CMD_START, wait for VM_CMD_DONE with
+ * interrupts masked, then drop the trigger.  LK leaves DSI0 running and
+ * Linux has no DSI0 interrupt handler, so interrupts stay masked and the
+ * command is completed by polling; no vendor DSI driver is needed.
  *
  * The module is a loadable driver with no exported symbols and no KMI
  * changes.  It is intentionally usable both as a module and built-in.
@@ -70,6 +66,7 @@
 #define NK_DSI_SIZE		0x1000
 
 #define DSI_START		0x0000
+#define DSI_INTEN		0x0008
 #define DSI_INTSTA		0x000c
 #define DSI_MODE_CTRL		0x0014
 #define DSI_CMDQ_SIZE		0x0060
@@ -79,6 +76,7 @@
 #define DSI_START_VM_CMD	BIT(16)
 #define DSI_START_DSI		BIT(0)
 #define DSI_INTSTA_BUSY		BIT(31)
+#define DSI_INTSTA_VM_CMD_DONE	BIT(5)
 
 #define DSI_MODE_MASK		0x3
 #define DSI_MODE_CMD		0
@@ -149,11 +147,16 @@ static void nk_gpio_out(struct nk_backlight *bl, int value)
 	writel(v, bl->gpio + nk_gpio_dout_off(pin));
 }
 
-/* Video-mode DCS write through the VM command window. */
+/* Video-mode DCS write through the VM command window.  The first-stage
+ * bring-up uses this exact sequence (disp_dsi_vm_write): program the
+ * command, clear VM_CMD_DONE, pulse VM_CMD_START, poll VM_CMD_DONE with
+ * interrupts masked, then drop the trigger. */
 static void nk_dsi_vm_write(struct nk_backlight *bl, u8 cmd, u8 data)
 {
 	u32 con;
 	u32 start;
+	bool done = false;
+	int i;
 
 	con = readl(bl->dsi + DSI_VM_CMD_CON);
 	con &= ~(DSI_VM_CMD_LONG_PKT | DSI_VM_CMD_ID_MASK |
@@ -164,6 +167,8 @@ static void nk_dsi_vm_write(struct nk_backlight *bl, u8 cmd, u8 data)
 	con |= ((u32)data << 24);
 	writel(con, bl->dsi + DSI_VM_CMD_CON);
 
+	writel(readl(bl->dsi + DSI_INTSTA) & ~DSI_INTSTA_VM_CMD_DONE,
+	       bl->dsi + DSI_INTSTA);
 	/* Pulse only VM_CMD_START; DSI_START (bit 0) is the running video
 	 * engine and must stay set. */
 	start = readl(bl->dsi + DSI_START);
@@ -171,6 +176,17 @@ static void nk_dsi_vm_write(struct nk_backlight *bl, u8 cmd, u8 data)
 	writel(start, bl->dsi + DSI_START);
 	start |= DSI_START_VM_CMD;
 	writel(start, bl->dsi + DSI_START);
+	for (i = 0; i < 100; i++) {
+		if (readl(bl->dsi + DSI_INTSTA) & DSI_INTSTA_VM_CMD_DONE) {
+			done = true;
+			break;
+		}
+		usleep_range(1000, 1100);
+	}
+	writel(readl(bl->dsi + DSI_START) & ~DSI_START_VM_CMD,
+	       bl->dsi + DSI_START);
+	if (!done)
+		dev_warn_ratelimited(bl->dev, "DSI VM command %02x timed out\n", cmd);
 }
 
 /* Command-mode fallback: normal DSI command queue.  nikel's panel is in
@@ -229,13 +245,22 @@ static void nk_backlight_write(struct nk_backlight *bl, u32 level)
 	bl->last_level = level;
 }
 
-/*
- * Probe-only: no runtime DSI or GPIO writes.  The panel is at the fixed
- * NK_DEFAULT_BRIGHTNESS value set by probe.  Keep bd->props.brightness
- * untouched so brightness reads back that value.
- */
+/* A brightness or blanking change from the backlight class: send the new
+ * level through the polled DSI VM command. */
 static int nk_backlight_update_status(struct backlight_device *bd)
 {
+	struct nk_backlight *bl = bl_get_data(bd);
+	u32 level = bd->props.brightness;
+
+	if (bd->props.power != FB_BLANK_UNBLANK ||
+	    bd->props.fb_blank != FB_BLANK_UNBLANK)
+		level = 0;
+	level = min(level, (u32)NK_MAX_BRIGHTNESS);
+
+	mutex_lock(&bl->lock);
+	if (level != bl->last_level)
+		nk_backlight_write(bl, level);
+	mutex_unlock(&bl->lock);
 	return 0;
 }
 
@@ -243,11 +268,11 @@ static const struct backlight_ops nk_backlight_ops = {
 	.update_status = nk_backlight_update_status,
 };
 
-/* Read-only: no userspace or framework write may reach the unsafe DSI
- * VM-command path.  brightness still reports the fixed probe value. */
+/* Writable so the framework and Lights HAL (both run as system) can set the
+ * level; runtime writes use the polled VM command above. */
 static const struct attribute nk_brightness_attr = {
 	.name = "brightness",
-	.mode = 0444,
+	.mode = 0666,
 };
 
 static const struct attribute nk_max_brightness_attr = {
@@ -288,15 +313,19 @@ static int nk_backlight_probe(struct platform_device *pdev)
 	of_property_read_u32(np, "nikel,enable-pin", &bl->en_gpio);
 	of_property_read_u32(np, "gpio-base", &bl->en_gpio_base);
 
-	/* The stock DT says default-brightness = 128.  For this probe-only
-	 * build the compiled fixed value is authoritative: ignore the DT
-	 * override and always write 200/255 at probe. */
+	/* Start at the compiled 200/255; the stock DT's 128 is ignored. */
 	level = NK_DEFAULT_BRIGHTNESS;
 
 	bl->gpio = devm_ioremap(&pdev->dev, bl->en_gpio_base, 0x1000);
 	if (!bl->gpio)
 		return dev_err_probe(&pdev->dev, -ENOMEM,
 				     "cannot map GPIO controller\n");
+
+	/* No Linux DSI interrupt handler: keep them masked and clear any
+	 * latched VM_CMD_DONE before the first command. */
+	writel(0, bl->dsi + DSI_INTEN);
+	writel(readl(bl->dsi + DSI_INTSTA) & ~DSI_INTSTA_VM_CMD_DONE,
+	       bl->dsi + DSI_INTSTA);
 
 	mode = readl(bl->dsi + DSI_MODE_CTRL) & DSI_MODE_MASK;
 	dev_info(&pdev->dev,
@@ -317,11 +346,10 @@ static int nk_backlight_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(bl->bd),
 				     "cannot register backlight\n");
 
-	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_brightness_attr, 0444);
+	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_brightness_attr, 0666);
 	(void)sysfs_chmod_file(&bl->bd->dev.kobj, &nk_max_brightness_attr, 0444);
 
-	/* The one and only DSI write.  It runs from probe, before Android
-	 * video mode is fully active; update_status() is a no-op afterwards. */
+	/* Initial level; later changes come through update_status(). */
 	mutex_lock(&bl->lock);
 	nk_backlight_write(bl, bl->bd->props.brightness);
 	mutex_unlock(&bl->lock);

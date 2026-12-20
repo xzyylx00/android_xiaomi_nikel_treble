@@ -36,12 +36,17 @@ on property:sys.boot_completed=1
     write /dev/kmsg NIKEL_SWCODEC_BOOT_COMPLETED
     mount none /vendor/lib64/nikel-swcodec/libcodec2_soft_avcdec.so /apex/com.android.media.swcodec/lib64/libcodec2_soft_avcdec.so bind
     mount none /vendor/lib64/nikel-swcodec/libcodec2_soft_hevcdec.so /apex/com.android.media.swcodec/lib64/libcodec2_soft_hevcdec.so bind
+    # init.mt6797.rc remounts /vendor read-only at boot_completed.  Temporarily
+    # remount it rw so the 32-bit mapper can be created and bind-mounted,
+    # then put it back.
+    mount rootfs rootfs /vendor remount rw
     mkdir /vendor/lib/hw 0755 root root
     # mount(2) needs an existing target; create a throwaway file, then bind
     # the mapper over it.  /vendor is the boot-ramdisk tmpfs, so the
     # placeholder disappears on the next boot.
     write /vendor/lib/hw/mapper.nikel.so 0
     mount none /vendor/lib32/nikel-swcodec/mapper.nikel.arm32.so /vendor/lib/hw/mapper.nikel.so bind
+    mount rootfs rootfs /vendor remount ro
     write /dev/kmsg NIKEL_SWCODEC_LIBS_BOUND
     restart media
     restart media.swcodec

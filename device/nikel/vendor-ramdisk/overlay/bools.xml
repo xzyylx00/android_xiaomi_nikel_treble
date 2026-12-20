@@ -1,0 +1,3 @@
+<resources>
+    <bool name="config_automatic_brightness_available">true</bool>
+</resources>
