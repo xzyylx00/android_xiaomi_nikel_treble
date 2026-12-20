@@ -13,7 +13,7 @@ JOBS=${JOBS:-4}
 make -C "$KSRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$JOBS" Image.gz modules
 make -C "$KSRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 M="$REC/kmod-src" -j"$JOBS" modules
 mkdir -p "$REC/out/modules"
-cp "$REC/kmod-src/"*.ko "$REC/out/modules/"
+cp "$REC/kmod/"*.ko "$REC/out/modules/"
 cp "$OUT/drivers/regulator/mt6351-usb.ko" "$REC/out/modules/" 2>/dev/null || true
 cp "$OUT/drivers/soc/mediatek/mtk-pmic-wrap.ko" "$REC/out/modules/" 2>/dev/null || true
 cp "$OUT/drivers/phy/mediatek/phy-mtk-tphy.ko" "$REC/out/modules/" 2>/dev/null || true

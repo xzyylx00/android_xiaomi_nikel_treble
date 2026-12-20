@@ -3240,6 +3240,8 @@ static int gsi_boot(void)
 }
 
 
+#include "nikel_tianma_lcm.h"
+
 /* ---------------------------------------------------------------------
  * Display: RDMA0 -> DSI0 scan-out for the simple-framebuffer at 0x5e605000.
  *
@@ -3421,6 +3423,125 @@ static void disp_dsi_vm_write(volatile unsigned int *D, unsigned int cmd,
 		sleep_ms(1);
 	}
 	D[DSI_START / 4] &= ~(1u << 16);
+}
+
+/* Send one DSI short write through the video-mode command window.
+ * Commands below 0xb0 are DCS writes, the rest generic writes (the same
+ * split as the mainline panel driver and vendor LCM util). */
+static int disp_dsi_vm_send(volatile unsigned int *D, unsigned int cmd,
+			    unsigned int count, unsigned int data, int generic)
+{
+	unsigned int con, s, dtype;
+	int i;
+
+	if (generic)
+		dtype = count ? 0x23u : 0x13u;
+	else
+		dtype = count ? 0x15u : 0x05u;
+	con = (1u << 0) | (1u << 5) |
+	      (dtype << 8) |
+	      ((cmd & 0xffu) << 16) |
+	      ((count ? (data & 0xffu) : 0u) << 24);
+	D[DSI_VM_CMD_CON / 4] = con;
+
+	D[DSI_INTSTA / 4] &= ~(1u << 5);
+	s = D[DSI_START / 4];
+	D[DSI_START / 4] = s & ~(1u << 16);
+	D[DSI_START / 4] = s | (1u << 16);
+	for (i = 0; i < 10; i++) {
+		if (D[DSI_INTSTA / 4] & (1u << 5))
+			break;
+		sleep_ms(1);
+	}
+	D[DSI_START / 4] &= ~(1u << 16);
+	return i < 10 ? 0 : -1;
+}
+
+/* 0 = BOE NT35532, 1 = Tianma NT35596 phantom, 2 = Tianma phantom_2. */
+static int disp_panel_kind(void)
+{
+	char cmd[512];
+
+	if (read_str("/proc/cmdline", cmd, sizeof(cmd)) <= 0)
+		return 0;
+	if (str_has(cmd, "phantom_2"))
+		return 2;
+	if (str_has(cmd, "nt35596") || str_has(cmd, "tianma"))
+		return 1;
+	return 0;
+}
+
+/*
+ * Tianma NT35596 panel bring-up, ported from the known-good nikel 3.18
+ * LCM driver (moved/lcm/RedmiNote4-nikel-LineageOS15.1).  LK has already
+ * enabled the TPS65132 bias rails; keep the ENP/ENN pins high, issue the
+ * panel reset pulses and push the verified 497-row initialization table
+ * through the video-mode VM command window.
+ */
+static int disp_tianma_init(volatile unsigned int *D, int kind)
+{
+	unsigned int i, fails = 0;
+	const struct nikel_lcm_init *table;
+	unsigned int rows;
+
+	if (!gpio)
+		gpio = map_phys(0x10005000UL);
+	if (!gpio) {
+		klog("nikel-disp: tianma GPIO map failed\n");
+	} else {
+		/* ENP GPIO87, ENN GPIO108 (already high from LK). */
+		gpio_mode(87, 0);
+		gpio_dir(87, 1);
+		gpio_set(87, 1);
+		sleep_ms(12);
+		gpio_mode(108, 0);
+		gpio_dir(108, 1);
+		gpio_set(108, 1);
+		sleep_ms(12);
+
+		/* RST GPIO180: stock lcm_init pulse sequence. */
+		gpio_mode(180, 0);
+		gpio_dir(180, 1);
+		gpio_set(180, 1);
+		sleep_ms(20);
+		gpio_set(180, 0);
+		sleep_ms(20);
+		gpio_set(180, 1);
+		sleep_ms(50);
+		gpio_set(180, 0);
+		sleep_ms(50);
+		gpio_set(180, 1);
+		sleep_ms(50);
+	}
+
+	if (kind == 2) {
+		table = nikel_tianma2_init;
+		rows = sizeof(nikel_tianma2_init) /
+		       sizeof(nikel_tianma2_init[0]);
+	} else {
+		table = nikel_tianma_init;
+		rows = sizeof(nikel_tianma_init) /
+		       sizeof(nikel_tianma_init[0]);
+	}
+	for (i = 0; i < rows; i++) {
+		const struct nikel_lcm_init *r = &table[i];
+
+		if (r->delay_ms) {
+			sleep_ms(r->delay_ms);
+			continue;
+		}
+		if (disp_dsi_vm_send(D, r->cmd, r->count, r->data,
+				     r->cmd >= 0xb0))
+			fails++;
+	}
+	if (kind == 2) {
+		/* table ends after sleep-out; display on once video runs */
+		if (disp_dsi_vm_send(D, 0x29, 0, 0, 0))
+			fails++;
+		sleep_ms(20);
+	}
+	klog("nikel-disp: tianma init table pushed\n");
+	return fails;
 }
 
 /* RDMA watermark profile.  The mainline four-field GMC0 value 0x40402020
@@ -3659,6 +3780,7 @@ static void disp_start(void)
 	unsigned int width = 1080, height = 1920, pitch = 4320, bpp = 32;
 	unsigned int mmsys_rate;
 	int mmsys_450;
+	int panel_kind = disp_panel_kind();
 	volatile unsigned int *M = map_phys(NIKEL_MMSYS_BASE);
 	volatile unsigned int *R = map_phys(NIKEL_RDMA0_BASE);
 	volatile unsigned int *D = map_phys(NIKEL_DSI0_BASE);
@@ -3691,6 +3813,12 @@ static void disp_start(void)
 		klog_hex("nikel-disp: start map R=", (unsigned int)(unsigned long)R);
 		return;
 	}
+	if (panel_kind == 2)
+		klog("nikel-disp: panel=tianma2 (nt35596 phantom_2)\n");
+	else if (panel_kind == 1)
+		klog("nikel-disp: panel=tianma (nt35596)\n");
+	else
+		klog("nikel-disp: panel=boe (nt35532)\n");
 
 	/* ddp_path.c:228-241: DSI0_SEL_IN=RDMA0, RDMA0_SOUT=DSI0. */
 	M[0x07c / 4] = 2;
@@ -3740,14 +3868,23 @@ static void disp_start(void)
 		if (!(D[DSI_PHY_LCCON / 4] & 1u))
 			D[DSI_PHY_LCCON / 4] |= 1u;
 
-		/* Panel wake, exactly the tail of the vendor init table:
-		 * 0x11, 120 ms, 0x29, 20 ms, then 0x51 brightness
-		 * (nt35532_fhd_boe_vdo_lcm.c:783-788,1593-1615). */
-		disp_dsi_vm_write(D, 0x11, 0);
-		sleep_ms(120);
-		disp_dsi_vm_write(D, 0x29, 0);
-		sleep_ms(20);
-		disp_dsi_vm_write(D, 0x51, 200);
+		if (panel_kind) {
+			int fails = disp_tianma_init(D, panel_kind);
+
+			klog_hex("nikel-disp: tianma init failures=",
+				 (unsigned int)fails);
+			disp_dsi_vm_write(D, 0x51, 200);
+		} else {
+			/* Panel wake, exactly the tail of the vendor init
+			 * table: 0x11, 120 ms, 0x29, 20 ms, then 0x51
+			 * brightness (nt35532_fhd_boe_vdo_lcm.c:783-788,
+			 * 1593-1615). */
+			disp_dsi_vm_write(D, 0x11, 0);
+			sleep_ms(120);
+			disp_dsi_vm_write(D, 0x29, 0);
+			sleep_ms(20);
+			disp_dsi_vm_write(D, 0x51, 200);
+		}
 	}
 	klog("nikel-disp: RDMA0 -> DSI0 programmed (vendor GMC 0x00c400a8, SRAM FIFO 0x880000a8)\n");
 }
