@@ -12,3 +12,8 @@ service vendor.hwcomposer-3-nikel /vendor/bin/hw/android.hardware.graphics.compo
 on post-fs-data
     chown system graphics /dev/fb0
     chmod 0660 /dev/fb0
+    # The first stage draws through /dev/fb0, so fbcon shows a blinking
+    # cursor in the top-left corner.  Unbind its vtconsole and stop the
+    # cursor blink; this runs as init and needs root.
+    write /sys/class/graphics/fbcon/cursor_blink 0
+    write /sys/class/vtconsole/vtcon1/bind 0

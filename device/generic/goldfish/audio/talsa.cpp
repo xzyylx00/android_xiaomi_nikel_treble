@@ -86,6 +86,12 @@ void mixerSetBoolByName(struct mixer *mixer, const char *name, int value) {
     if (ctl) mixerSetValueAll(ctl, value);
 }
 
+static int mixerGetIntByName(struct mixer *mixer, const char *name, int def) {
+    struct mixer_ctl *ctl = ::mixer_get_ctl_by_name(mixer, name);
+    if (!ctl) return def;
+    return ::mixer_ctl_get_value(ctl, 0);
+}
+
 // MT6797 AFE interconnect + MT6351 codec defaults.  The five AFE switches are
 // volatile: they are reset by DAPM and by a codec/AFE module reload, so they
 // must be programmed on every mixer open, not just once at mixer creation.
@@ -113,10 +119,12 @@ void mixerApplyNikelCommon(struct mixer *mixer) {
 }
 
 void mixerApplyNikelPlayback(struct mixer *mixer, bool headphone) {
+    const int jack = mixerGetIntByName(mixer, "Headphone Jack",
+                                       headphone ? 1 : 0);
     // The loudspeaker is an AW8736 amplifier behind LINEOUT L (GPIO71,
     // three enable pulses = 0.8 W mode), not the HPL/HPR "LoudSPK" mux.
     // The jack uses the real headphone buffers.
-    if (headphone) {
+    if (jack > 0) {
         mixerSetEnumByName(mixer, "LOL Mux", "Open");
         mixerSetBoolByName(mixer, "Speaker Switch", 0);
         mixerSetEnumByName(mixer, "HPL Mux", "Audio Playback");

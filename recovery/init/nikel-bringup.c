@@ -3862,23 +3862,27 @@ static void disp_start(void)
 			D[DSI_START / 4] = s & ~1u;
 			D[DSI_START / 4] = s | 1u;
 		}
-		if ((D[DSI_MODE_CTRL / 4] & 0x3u) != 1u)
+		/* LK brings phantom_2 up in BURST_VDO_MODE (3); that
+		 * panel must keep mode 3.  Only the BOE/phantom paths
+		 * normalize to SYNC_PULSE_VDO_MODE (1). */
+		if (panel_kind != 2 && (D[DSI_MODE_CTRL / 4] & 0x3u) != 1u)
 			D[DSI_MODE_CTRL / 4] =
 				(D[DSI_MODE_CTRL / 4] & ~0x3u) | 1u;
 		if (!(D[DSI_PHY_LCCON / 4] & 1u))
 			D[DSI_PHY_LCCON / 4] |= 1u;
 
-		if (panel_kind) {
+		if (panel_kind == 1) {
 			int fails = disp_tianma_init(D, panel_kind);
 
 			klog_hex("nikel-disp: tianma init failures=",
 				 (unsigned int)fails);
 			disp_dsi_vm_write(D, 0x51, 200);
 		} else {
-			/* Panel wake, exactly the tail of the vendor init
-			 * table: 0x11, 120 ms, 0x29, 20 ms, then 0x51
-			 * brightness (nt35532_fhd_boe_vdo_lcm.c:783-788,
-			 * 1593-1615). */
+			/* BOE and Tianma phantom_2: use the common vendor
+			 * wake tail, 0x11, 120 ms, 0x29, 20 ms, then 0x51
+			 * brightness.  On phantom_2 LK has already reset and
+			 * initialized the panel; do not pulse GPIO180 or
+			 * replay the init table. */
 			disp_dsi_vm_write(D, 0x11, 0);
 			sleep_ms(120);
 			disp_dsi_vm_write(D, 0x29, 0);

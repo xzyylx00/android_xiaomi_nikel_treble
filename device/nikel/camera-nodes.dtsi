@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * MT6797 camera nodes for the nikel boot device tree
+ * (device/nikel/live-hybrid-mmc.dts), 6.6 V4L2 port.
+ *
+ * The boot DT is the decompiled vendor DT: it has no mainline seninf, camsys
+ * or sensor nodes, only vendor "mediatek,camera_*"/"mediatek,seninfN" ones.
+ * This file is meant to be appended to live-hybrid-mmc.dts (or included from
+ * a board wrapper next to it).  It uses path references, so it does not
+ * depend on labels that the decompiled DT does not have.
+ *
+ * Hardware facts taken from the 7.4 board DTS and docs/camera-study.md:
+ *   rear  S5K3L8 @ i2c2 (0x11013000), 0x2d, 4 lanes, MCLK0, reset GPIO32,
+ *         powerdown GPIO28, AVDD switched by GPIO253
+ *   front S5K5E8 @ i2c3 (0x11014000), 0x10, 2 lanes, MCLK1, reset GPIO33
+ *   rear  DW9719 lens @ i2c2 0x0c, EEPROM @ i2c2 0x58
+ *   LM3643 flash @ i2c0 (0x11007000), 0x63, enable GPIO140
+ *
+ * Note: the vendor DT names the rear sensor 0x36 and the front one 0x2d.
+ * The addresses below are the ones the 7.4 driver actually probed on the
+ * device (chip IDs read back), not the vendor numbers.
+ *
+ * The rails are fixed regulators on purpose for the first bring-up: the
+ * 6.6 mt6351-usb regulator driver does not expose VCAMA/VCAMD/VCAMIO, and
+ * the PMIC LDOs that feed the camera are already on when the kernel starts.
+ * Replace them with the real PMIC rails once a mt6351 regulator driver is
+ * available.
+ */
+
+#include "camera-clk.h"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mt6797-pinfunc.h>
+#include <dt-bindings/power/mt6797-power.h>
+
+/ {
+	cam_af: regulator-cam-af {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-af";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-always-on;
+	};
+
+	/* Rear AVDD: an LDO switched by GPIO253 (vendor: CAMERA_AVDD_EN) */
+	cam_rear_avdd: regulator-cam-rear-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-rear-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 253 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_avdd_pins>;
+	};
+};
+
+/*
+ * Real camera rails from the MT6351.  The 6.6 camera kernel already has
+ * CONFIG_REGULATOR_MT6351=y and the driver registers a rail only when its
+ * child node exists, so adding these four nodes is enough.  The sensor
+ * supplies used to point at dummy always-on regulator-fixed nodes, which
+ * reported success without switching any hardware: s5k3l8/s5k5e8 then had
+ * no DOVDD/DVDD and could not answer their chip-ID read (-ENXIO).
+ */
+&pmic {
+	regulators {
+		mt6351_vcama_reg: vcama {
+			regulator-name = "vcama";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		mt6351_vcamd_reg: vcamd {
+			regulator-name = "vcamd";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		mt6351_vcamio_reg: vcamio {
+			regulator-name = "vcamio";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		mt6351_vgp3_reg: vgp3 {
+			regulator-name = "vgp3";
+			regulator-min-microvolt = <1220000>;
+			regulator-max-microvolt = <1220000>;
+		};
+	};
+};
+
+/* Candidate note: the production kernel has CONFIG_MTK_SCPSYS off and its
+ * mtk-pm-domains MT6797 table only has the MFG domains, so no ISP genpd
+ * provider exists.  The candidate init powers the ISP domain directly with
+ * the SPM register sequence before loading camsys/SENINF (see
+ * initramfs/init-camera.c).  The camsys/seninf nodes therefore deliberately
+ * do not carry a power-domains phandle; adding one here would defer their
+ * probe forever.  The long-term fix is to enable CONFIG_MTK_SCPSYS or add
+ * the ISP domain to mt6797-pm-domains.h. */
+&gpu_scpsys {
+	#power-domain-cells = <1>;
+};
+
+/* The vendor camsys_config node becomes the mainline camsys clock gate
+ * provider.  clk-mt6797-cam.c (not in 6.6 yet, see PORTING-NOTES.md) binds to
+ * "mediatek,mt6797-camsys"; the ISP domain is kept on by init for this
+ * candidate (no power-domains phandle, see above). */
+&{/soc/camsys_config@1a000000} {
+	compatible = "mediatek,mt6797-camsys";
+	#clock-cells = <1>;
+};
+
+&{/soc} {
+	seninf: seninf@1a040000 {
+		compatible = "mediatek,mt6797-seninf";
+		/* /soc is #address-cells = <1>, #size-cells = <1>; use one
+		 * address cell and one size cell per range. */
+		reg = <0x1a040000 0x8000>,
+		      <0x1a050000 0x6000>,
+		      <0x10217000 0x1000>,
+		      <0x1a001000 0x1000>,
+		      <0x1a004000 0x1000>,
+		      <0x15000000 0x27000>;
+		reg-names = "seninf", "camsv", "mipi-rx", "larb", "cam-a",
+			    "img";
+		/* The vendor DT routes level-low SPI IRQs through the MT6797
+		 * sysirq (intpol), not directly through the GIC. */
+		interrupt-parent = <&nikelsysirq>;
+		interrupts = <GIC_SPI 252 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 253 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 254 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 255 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 256 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 257 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 248 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 260 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "camsv0", "camsv1", "camsv2", "camsv3",
+				  "camsv4", "camsv5", "cam-a", "dip";
+		clocks = <&{/soc/camsys_config@1a000000} CLK_CAM_CAMTG>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_SENINF>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_CAMSYS>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_LARB2>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_CAMSV0>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_CAMSV1>,
+			 <&{/soc/camsys_config@1a000000} CLK_CAM_CAMSV2>;
+		clock-names = "camtg", "seninf", "camsys", "larb",
+			      "camsv0", "camsv1", "camsv2";
+		/* The old assigned-clock pair is intentionally omitted: it is
+		 * applied by of_clk_set_defaults() before probe and returned
+		 * -EINVAL on the device.  The driver requests 24 MHz on camtg
+		 * after probe instead (CLK_SET_RATE_PARENT selects univpll_d26). */
+			#clock-cells = <1>;
+
+		/* port@0: CSI0 (4 lanes), port@1: CSI1 (2 lanes) */
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			seninf_csi0: port@0 {
+				reg = <0>;
+			};
+
+			seninf_csi1: port@1 {
+				reg = <1>;
+			};
+		};
+	};
+};
+
+/* The vendor pinctrl node has one reg and no "gpio"/"iocfg*" reg-names, so
+ * the 6.6 mt6797 pinctrl driver does not bind to it.  Add a mainline node at
+ * the same base with the five reg windows; it provides the gpiochip the
+ * sensor/lens/flash/regulator nodes need.  The old vendor node is left alone
+ * (it has no driver on this kernel). */
+&{/soc} {
+	pio: pinctrl-mainline@10005000 {
+		compatible = "mediatek,mt6797-pinctrl";
+		reg = <0x10005000 0x1000>,
+		      <0x10002000 0x400>,
+		      <0x10002400 0x400>,
+		      <0x10002800 0x400>,
+		      <0x10002c00 0x400>;
+		reg-names = "gpio", "iocfgl", "iocfgb", "iocfgr", "iocfgt";
+		gpio-controller;
+		#gpio-cells = <2>;
+		/* Map all 262 mainline pins into the gpiochip.  Without this,
+		 * gpiochip_generic_request has no pin range and the pinctrl
+		 * direction callbacks fail for consumers. */
+		gpio-ranges = <&pio 0 0 262>;
+	};
+};
+
+&pio {
+	/* 6.6 mt6797-pinctrl has no bias_set_combo; any bias-disable here
+	 * returns -ENOTSUPP and fails the whole pinctrl state.  Keep only
+	 * pinmux for the camera GPIO/MCLK lines and leave bias at boot default. */
+	i2c2_pins_a: i2c2-pins {
+		pins-bus {
+			pinmux = <MT6797_GPIO96__FUNC_SCL2_0>,
+				 <MT6797_GPIO95__FUNC_SDA2_0>;
+		};
+	};
+
+	i2c3_pins_a: i2c3-pins {
+		pins-bus {
+			pinmux = <MT6797_GPIO75__FUNC_SDA3_0>,
+				 <MT6797_GPIO74__FUNC_SCL3_0>;
+		};
+	};
+
+	flash_pins: flash-pins {
+		pins-enable {
+			pinmux = <MT6797_GPIO140__FUNC_GPIO140>;
+		};
+	};
+
+	cam_rear_pins: cam-rear-pins {
+		pins-mclk {
+			pinmux = <MT6797_GPIO30__FUNC_CMMCLK0>;
+		};
+
+		pins-ctrl {
+			pinmux = <MT6797_GPIO28__FUNC_GPIO28>,
+				 <MT6797_GPIO32__FUNC_GPIO32>;
+		};
+	};
+
+	cam_front_pins: cam-front-pins {
+		pins-mclk {
+			pinmux = <MT6797_GPIO31__FUNC_CMMCLK1>;
+		};
+
+		pins-ctrl {
+			pinmux = <MT6797_GPIO33__FUNC_GPIO33>;
+		};
+	};
+
+	cam_rear_avdd_pins: cam-rear-avdd-pins {
+		pins-enable {
+			pinmux = <MT6797_GPIO253__FUNC_GPIO253>;
+		};
+	};
+};
+
+/* Rear camera: 4 lanes on CSI0, MCLK0.  Lens and calibration EEPROM share
+ * this bus. */
+&{/soc/i2c@11013000} {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins_a>;
+	clock-frequency = <300000>;
+
+	cam_rear_lens: lens@c {
+		compatible = "dongwoon,dw9719";
+		reg = <0x0c>;
+		vdd-supply = <&cam_af>;
+	};
+
+	eeprom@58 {
+		compatible = "atmel,24c32";
+		reg = <0x58>;
+		vcc-supply = <&cam_af>;
+		read-only;
+	};
+
+	camera@2d {
+		compatible = "samsung,s5k3l8";
+		reg = <0x2d>;
+		clocks = <&seninf 0>;
+		dovdd-supply = <&mt6351_vcamio_reg>;
+		avdd-supply = <&cam_rear_avdd>;
+		dvdd-supply = <&mt6351_vcamd_reg>;
+		reset-gpios = <&pio 32 GPIO_ACTIVE_LOW>;
+		powerdown-gpios = <&pio 28 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_pins>;
+		orientation = <1>;	/* back */
+		rotation = <90>;
+		lens-focus = <&cam_rear_lens>;
+
+		port {
+			s5k3l8_out: endpoint {
+				remote-endpoint = <&seninf_csi0_in>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <562000000>;
+			};
+		};
+	};
+};
+
+/* Front camera: 2 lanes on CSI1, MCLK1. */
+&{/soc/i2c@11014000} {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins_a>;
+	clock-frequency = <400000>;
+
+	camera@10 {
+		compatible = "samsung,s5k5e8";
+		reg = <0x10>;
+		clocks = <&seninf 1>;
+		dovdd-supply = <&mt6351_vcamio_reg>;
+		avdd-supply = <&mt6351_vcama_reg>;
+		dvdd-supply = <&mt6351_vgp3_reg>;
+		reset-gpios = <&pio 33 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_front_pins>;
+		orientation = <0>;	/* front */
+		rotation = <270>;
+
+		port {
+			s5k5e8_out: endpoint {
+				remote-endpoint = <&seninf_csi1_in>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <418000000>;
+			};
+		};
+	};
+};
+
+&seninf_csi0 {
+	seninf_csi0_in: endpoint {
+		remote-endpoint = <&s5k3l8_out>;
+		data-lanes = <1 2 3 4>;
+	};
+};
+
+&seninf_csi1 {
+	seninf_csi1_in: endpoint {
+		remote-endpoint = <&s5k5e8_out>;
+		data-lanes = <1 2>;
+	};
+};
+
+/* Flash: the vendor node at 0x63 keeps its address and is re-bound to the
+ * mainline LM3643 driver.  The vendor "mediatek,strobe_main" driver is not
+ * used on this kernel. */
+&{/soc/i2c@11007000/strobe_main@63} {
+	compatible = "ti,lm3643";
+	enable-gpios = <&pio 140 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&flash_pins>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	led@0 {
+		reg = <0>;
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-max-microamp = <89000>;
+		flash-max-microamp = <750000>;
+		flash-max-timeout-us = <400000>;
+	};
+
+	led@1 {
+		reg = <1>;
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_YELLOW>;
+		led-max-microamp = <89000>;
+		flash-max-microamp = <750000>;
+		flash-max-timeout-us = <400000>;
+	};
+};
