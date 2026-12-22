@@ -582,6 +582,30 @@ static int mt6797_power_late(struct panfrost_device *pfdev)
 	dev_info(dev, "mt6797: MFG PMU 0x%x = %#x\n", MT6797_MFG_PMU_START, pmu);
 	udelay(100);
 
+	/*
+	 * LK may leave the GPU reset state/register pipeline inconsistent on
+	 * some panel variants.  The vendor re-pulses reset after the power
+	 * domains and BG3D clock are live, immediately before the first GPU
+	 * register access; doing the same here avoids a first-read wedge on
+	 * the NT35596 phantom unit.
+	 */
+	{
+		struct reset_control *rstc =
+			reset_control_get_exclusive(dev, NULL);
+
+		if (!IS_ERR(rstc)) {
+			reset_control_assert(rstc);
+			udelay(10);
+			reset_control_deassert(rstc);
+			udelay(100);
+			reset_control_put(rstc);
+			dev_info(dev, "mt6797: GPU reset pulsed after power-up\n");
+		} else {
+			dev_warn(dev, "mt6797: no GPU reset control for post-power pulse: %ld\n",
+				 PTR_ERR(rstc));
+		}
+	}
+
 	if (mt6797_stop_after_power) {
 		dev_info(dev, "mt6797: stopping before GPU registers\n");
 		return -EINVAL;

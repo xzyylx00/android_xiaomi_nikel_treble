@@ -101,6 +101,9 @@ sc --disable OVERLAY_FS --disable FS_ENCRYPTION --disable FS_VERITY --disable QU
 sc --enable NET --enable UNIX --enable INET
 sc --enable INOTIFY_USER --enable EVENTFD --enable SIGNALFD --enable TIMERFD --enable EPOLL --enable FUTEX --enable MEMFD_CREATE
 sc --enable EXT4_FS --enable VFAT_FS --enable FAT_FS --enable MSDOS_FS --enable EXFAT_FS
+# Read EROFS system images in recovery, matching the main p30 kernel.
+sc --enable EROFS_FS --enable EROFS_FS_XATTR --enable EROFS_FS_POSIX_ACL \
+   --enable EROFS_FS_SECURITY --enable EROFS_FS_ZIP
 sc --disable EXT4_FS_POSIX_ACL --disable EXT4_FS_SECURITY --disable QUOTA
 sc --enable MTK_MMSYS --enable MTK_TIMER --enable MTK_CPUX_TIMER --enable MTK_SCPSYS_PM_DOMAINS \
    --module MTK_PMIC_WRAP --enable MTK_REGULATOR_COUPLER

@@ -23,6 +23,13 @@
 # fallback if that trigger does not run.
 
 on early-init
+    # The EROFS/Lineage 22.2 GSI enables HWUI Vulkan, but the current
+    # MT6797 vendor stack exposes no usable Vulkan GPU; libhwui aborts in
+    # VulkanManager::initialize() with "Assertion failed: !gpuCount" and
+    # takes system_server/SystemUI/Launcher down.  Keep HWUI on GLES.
+    setprop debug.hwui.renderer skiagl
+    setprop debug.hwui.use_vulkan false
+    setprop persist.sys.hwui.renderer skiagl
     # Must run before zygote-start: the GSI leaves dalvik.vm.* unset.
     setprop dalvik.vm.heapsize 512m
     setprop dalvik.vm.heapgrowthlimit 256m

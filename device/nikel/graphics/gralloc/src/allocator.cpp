@@ -122,9 +122,30 @@ ndk::ScopedAStatus allocateOne(const BufferDescriptorInfo& d, int32_t stridePx, 
             .heap_flags = 0,
     };
 
-    int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    /* GPU_SAMPLED_IMAGE buffers are often filled by the CPU and then
+     * sampled by the non-coherent Mali-T880.  The cached system heap keeps
+     * dirty 64-byte lines in the CPU cache until DMA_BUF_IOCTL_SYNC, and the
+     * older heap implementation does not reliably provide that ownership
+     * ioctl.  Allocate GPU-sampled buffers from the uncached heap so the CPU
+     * writes are immediately visible to the GPU. */
+    /* Only the small, purely GPU_SAMPLED icon buffers need the uncached
+     * heap.  Applying it to every GPU_SAMPLED_IMAGE allocation also caught
+     * full-screen UI/composition surfaces (usage 0xb00/0x933), making touch
+     * and scrolling visibly sluggish.  Keep those on the cached system heap;
+     * the mapper's DMA_BUF_IOCTL_SYNC handles their CPU/GPU handoff. */
+    const uint64_t usage = static_cast<uint64_t>(d.usage);
+    const bool gpu_sampled =
+            usage == 0x100ULL && d.width <= 512 && d.height <= 512;
+    const char* heap_path = gpu_sampled ? "/dev/dma_heap/system-uncached"
+                                        : "/dev/dma_heap/system";
+    int heap = open(heap_path, O_RDONLY | O_CLOEXEC);
+    if (heap < 0 && gpu_sampled) {
+        LOGE("open %s failed: %s; falling back to system heap", heap_path, strerror(errno));
+        heap_path = "/dev/dma_heap/system";
+        heap = open(heap_path, O_RDONLY | O_CLOEXEC);
+    }
     if (heap < 0) {
-        LOGE("open /dev/dma_heap/system failed: %s", strerror(errno));
+        LOGE("open %s failed: %s", heap_path, strerror(errno));
         return toBinderStatus(AllocationError::NO_RESOURCES);
     }
     int ret = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &req);
@@ -153,9 +174,9 @@ ndk::ScopedAStatus allocateOne(const BufferDescriptorInfo& d, int32_t stridePx, 
     h->data[kNumFds + INT_ID] = static_cast<int32_t>(gNextBufferId.fetch_add(1));
     h->data[kNumFds + INT_LAYER_COUNT] = d.layerCount;
 
-    LOGI("allocated '%s' %dx%d fmt=%d stride=%d size=%llu usage=0x%llx fd=%d", name.c_str(),
+    LOGI("allocated '%s' %dx%d fmt=%d stride=%d size=%llu usage=0x%llx fd=%d heap=%s", name.c_str(),
          d.width, d.height, static_cast<int32_t>(d.format), stridePx,
-         (unsigned long long)size, (unsigned long long)static_cast<uint64_t>(d.usage), req.fd);
+         (unsigned long long)size, (unsigned long long)static_cast<uint64_t>(d.usage), req.fd, heap_path);
 
     *outHandle = h;
     return ndk::ScopedAStatus::ok();

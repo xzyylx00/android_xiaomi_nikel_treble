@@ -43,6 +43,8 @@ Current built kernel includes KernelSU shims. KernelSU loadable as LKM.
 | SDCard | working (untested) | 
 | SELinux | enforcing |
 
+Notice: SELinux policy file may need manually compilation if runtime compiler did not work!
+
 ## Binary inputs
 
 The tree is source-only. Three inputs are needed to build the image, and all

@@ -3214,6 +3214,22 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	/*
+	 * The retail p21 DTB describes the eMMC host with only a 25 MHz
+	 * max-frequency and no HS200/HS400 properties.  The hardware and the
+	 * eMMC (AJNB4R) support 200 MHz DDR / HS400, as already used by the
+	 * stock 3.18 TWRP kernel.  Force the non-removable eMMC host to the
+	 * full capability set; the MMC core then tunes HS200/HS400 at boot.
+	 */
+	if (mmc->caps & MMC_CAP_NONREMOVABLE) {
+		mmc->f_max = 200000000;
+		mmc->caps |= MMC_CAP_MMC_HIGHSPEED | MMC_CAP_8_BIT_DATA;
+		mmc->caps2 |= MMC_CAP2_HS200_1_8V_SDR;
+		dev_err(&pdev->dev,
+			"nikel: eMMC force 200MHz HS200/HS400 (DT max was %u)\n",
+			mmc->f_max);
+	}
+
 	host->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(host->base)) {
 		dev_err(&pdev->dev, "nikel: ioremap=%ld\n", PTR_ERR(host->base));

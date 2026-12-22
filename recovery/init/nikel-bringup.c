@@ -2980,6 +2980,186 @@ static void adbd_loop_setup(void)
 	sc3(SYS_symlinkat, (long)dev, AT_FDCWD, (long)"/dev/block/adbd");
 }
 
+static int copy_file(const char *src, const char *dst)
+{
+	unsigned char buf[4096];
+	int in, out;
+	long n;
+
+	in = (int)sc4(SYS_openat, AT_FDCWD, (long)src, O_RDONLY, 0);
+	if (in < 0)
+		return -1;
+	out = (int)sc4(SYS_openat, AT_FDCWD, (long)dst,
+			O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (out < 0) {
+		sc1(SYS_close, in);
+		return -1;
+	}
+	while ((n = sc3(SYS_read, in, (long)buf, sizeof(buf))) > 0) {
+		long off = 0;
+
+		while (off < n) {
+			long w = sc3(SYS_write, out, (long)buf + off, n - off);
+
+			if (w <= 0) {
+				sc1(SYS_close, out);
+				sc1(SYS_close, in);
+				return -1;
+			}
+			off += w;
+		}
+	}
+	sc1(SYS_close, out);
+	sc1(SYS_close, in);
+	return n < 0 ? -1 : 0;
+}
+
+static int hash_file_eq(const char *a, const char *b)
+{
+	char x[96], y[96];
+	int i;
+
+	if (read_str(a, x, sizeof(x)) < 64 ||
+	    read_str(b, y, sizeof(y)) < 64)
+		return 0;
+	for (i = 0; i < 64; i++)
+		if (x[i] != y[i])
+			return 0;
+	return 1;
+}
+
+static void ensure_policy_inputs(void)
+{
+	char ver[32], src[200], dst[200];
+	char *q;
+	const char *cand[] = { "202504", "202404", "202504" };
+	int i, n, have_genfs = 0;
+	int have_ver = 0;
+
+	n = read_str("/system_raw/system/etc/selinux/plat_sepolicy_vers.txt",
+		     ver, sizeof(ver));
+	if (n > 0) {
+		while (n > 0 && (ver[n - 1] == '\n' || ver[n - 1] == '\r' ||
+				 ver[n - 1] == ' ' || ver[n - 1] == '\t'))
+			ver[--n] = 0;
+		if (n > 0) {
+			have_ver = 1;
+			klogs("nikel-selinux: mapping version=", ver);
+		}
+	} else {
+		/* Some GSI trees omit plat_sepolicy_vers.txt.  Leave init's
+		 * fallback compiler inputs untouched in that case: injecting
+		 * a different mapping's genfs file can break compilation. */
+		klog("nikel-selinux: no vers file, keeping shipped genfs\n");
+	}
+
+	if (have_ver) {
+		src[0] = 0;
+		q = app(src, "/system_raw/system/etc/selinux/"
+			     "plat_sepolicy_genfs_");
+		q = app(q, ver);
+		q = app(q, ".cil");
+		*q = 0;
+		if (have(src)) {
+			have_genfs = 1;
+		} else {
+			for (i = 0; i < 3; i++) {
+				src[0] = 0;
+				q = app(src, "/system_raw/system/etc/selinux/"
+					     "plat_sepolicy_genfs_");
+				q = app(q, cand[i]);
+				q = app(q, ".cil");
+				*q = 0;
+				if (!have(src))
+					continue;
+				dst[0] = 0;
+				q = app(dst, "/system_root/system/etc/"
+					    "selinux/plat_sepolicy_genfs_");
+				q = app(q, ver);
+				q = app(q, ".cil");
+				*q = 0;
+				if (copy_file(src, dst) == 0) {
+					klogs("nikel-selinux: copied genfs fallback ",
+					      cand[i]);
+					have_genfs = 1;
+				}
+				break;
+			}
+		}
+		if (!have_genfs)
+			klog("nikel-selinux: no matching genfs input\n");
+	}
+
+	klog_hex("nikel-selinux: plat CIL present=",
+		 (unsigned int)have("/system_raw/system/etc/selinux/plat_sepolicy.cil"));
+	klog_hex("nikel-selinux: plat mapping present=",
+		 (unsigned int)have("/system_raw/system/etc/selinux/mapping/202404.cil"));
+	klog_hex("nikel-selinux: system_ext CIL present=",
+		 (unsigned int)have("/system_raw/system/system_ext/etc/selinux/system_ext_sepolicy.cil"));
+	klog_hex("nikel-selinux: product CIL present=",
+		 (unsigned int)have("/system_raw/system/product/etc/selinux/product_sepolicy.cil"));
+	klog_hex("nikel-selinux: secilc present=",
+		 (unsigned int)have("/system_raw/system/bin/secilc"));
+	klog_hex("nikel-selinux: vendor CIL present=",
+		 (unsigned int)have("/vendor-ramdisk/etc/selinux/vendor_sepolicy.cil"));
+}
+
+static void choose_precompiled_policy(void)
+{
+	static const char *gsi[] = {
+		"/system_raw/system/etc/selinux/plat_sepolicy_and_mapping.sha256",
+		"/system_raw/system/system_ext/etc/selinux/system_ext_sepolicy_and_mapping.sha256",
+		"/system_raw/system/product/etc/selinux/product_sepolicy_and_mapping.sha256",
+	};
+	static const char *canon[] = {
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256",
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.system_ext_sepolicy_and_mapping.sha256",
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.product_sepolicy_and_mapping.sha256",
+	};
+	static const char *alt[] = {
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.erofs.plat_sepolicy_and_mapping.sha256",
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.erofs.system_ext_sepolicy_and_mapping.sha256",
+		"/vendor-ramdisk/etc/selinux/precompiled_sepolicy.erofs.product_sepolicy_and_mapping.sha256",
+	};
+	int i, ok = 1;
+
+	for (i = 0; i < 3; i++)
+		if (!hash_file_eq(gsi[i], alt[i]))
+			ok = 0;
+	if (!ok) {
+		klog("nikel-gsi: keep default precompiled policy\n");
+		return;
+	}
+	if (copy_file("/vendor-ramdisk/etc/selinux/precompiled_sepolicy.erofs",
+		      "/vendor-ramdisk/etc/selinux/precompiled_sepolicy") < 0) {
+		klog("nikel-gsi: EROFS policy copy failed\n");
+		return;
+	}
+	for (i = 0; i < 3; i++)
+		copy_file(alt[i], canon[i]);
+	klog("nikel-gsi: selected EROFS precompiled policy\n");
+}
+
+static const char *gsi_root_fs(int part)
+{
+	unsigned char magic[4] = { 0, 0, 0, 0 };
+	char dev[64];
+	int fd;
+	long n;
+
+	part_path(part, dev);
+	fd = (int)sc4(SYS_openat, AT_FDCWD, (long)dev, O_RDONLY, 0);
+	if (fd < 0)
+		return "ext4";
+	n = sc4(SYS_pread64, fd, (long)magic, sizeof(magic), 1024);
+	sc1(SYS_close, fd);
+	if (n == (long)sizeof(magic) &&
+	    magic[0] == 0xe2 && magic[1] == 0xe1 &&
+	    magic[2] == 0xf5 && magic[3] == 0xe0)
+		return "erofs";
+	return "ext4";
+}
+
 static int gsi_boot(void)
 {
 	char dev[64], fstab[512];
@@ -3005,14 +3185,23 @@ static int gsi_boot(void)
 	sc3(SYS_mkdirat, AT_FDCWD, (long)"/system_root", 0755);
 
 	part_path(syspart, dev);
-	for (i = 0; i < 5; i++) {
-		r = sc5(SYS_mount, (long)dev, (long)"/system_raw", (long)"ext4",
-			MS_RDONLY | MS_NOSUID | MS_NODEV, 0);
-		klog_hex("nikel-gsi: mount system rc=", (unsigned int)r);
-		if (r == 0)
-			break;
-		write_file("/proc/sys/vm/drop_caches", "3");
-		sleep_ms(1000);
+	{
+		const char *fstype = gsi_root_fs(syspart);
+
+		klog("nikel-gsi: system fs ");
+		klog(fstype);
+		klog("\n");
+		for (i = 0; i < 5; i++) {
+			r = sc5(SYS_mount, (long)dev, (long)"/system_raw",
+				(long)fstype, MS_RDONLY | MS_NOSUID | MS_NODEV,
+				0);
+			klog_hex("nikel-gsi: mount system rc=",
+				 (unsigned int)r);
+			if (r == 0)
+				break;
+			write_file("/proc/sys/vm/drop_caches", "3");
+			sleep_ms(1000);
+		}
 	}
 	if (r < 0)
 		return -1;
@@ -3091,6 +3280,8 @@ static int gsi_boot(void)
 		*p = 0;
 		write_file("/system_root/fstab.mt6797", fstab);
 		write_file("/vendor-ramdisk/etc/fstab.mt6797", fstab);
+		ensure_policy_inputs();
+		choose_precompiled_policy();
 		klog("nikel-gsi: wrote root and vendor fstab copies\n");
 
 		/* Mount userdata in first stage so second-stage mount_all sees an
@@ -3781,6 +3972,8 @@ static void disp_start(void)
 	unsigned int mmsys_rate;
 	int mmsys_450;
 	int panel_kind = disp_panel_kind();
+	int lk_dsi_mode = 0;
+	int tianma;
 	volatile unsigned int *M = map_phys(NIKEL_MMSYS_BASE);
 	volatile unsigned int *R = map_phys(NIKEL_RDMA0_BASE);
 	volatile unsigned int *D = map_phys(NIKEL_DSI0_BASE);
@@ -3813,12 +4006,24 @@ static void disp_start(void)
 		klog_hex("nikel-disp: start map R=", (unsigned int)(unsigned long)R);
 		return;
 	}
-	if (panel_kind == 2)
+	/* Some p21 DTBs hard-code a BOE lcm= even when LK left a Tianma
+	 * panel in burst video mode (3).  Use the sampled LK mode as a
+	 * runtime second opinion before forcing anything. */
+	if (D)
+		lk_dsi_mode = D[DSI_MODE_CTRL / 4] & 0x3u;
+	if (panel_kind == 0 && lk_dsi_mode == 3)
+		panel_kind = 3;
+	tianma = panel_kind != 0;
+
+	if (panel_kind == 3)
+		klog("nikel-disp: panel=tianma (nt35596 phantom, LK burst mode)\n");
+	else if (panel_kind == 2)
 		klog("nikel-disp: panel=tianma2 (nt35596 phantom_2)\n");
 	else if (panel_kind == 1)
 		klog("nikel-disp: panel=tianma (nt35596)\n");
 	else
 		klog("nikel-disp: panel=boe (nt35532)\n");
+	klog_hex("nikel-disp: LK DSI mode=", (unsigned int)lk_dsi_mode);
 
 	/* ddp_path.c:228-241: DSI0_SEL_IN=RDMA0, RDMA0_SOUT=DSI0. */
 	M[0x07c / 4] = 2;
@@ -3862,33 +4067,21 @@ static void disp_start(void)
 			D[DSI_START / 4] = s & ~1u;
 			D[DSI_START / 4] = s | 1u;
 		}
-		/* LK brings phantom_2 up in BURST_VDO_MODE (3); that
-		 * panel must keep mode 3.  Only the BOE/phantom paths
-		 * normalize to SYNC_PULSE_VDO_MODE (1). */
-		if (panel_kind != 2 && (D[DSI_MODE_CTRL / 4] & 0x3u) != 1u)
+		/* Tianma stays in LK's burst mode; only BOE is normalized to
+		 * sync-pulse video mode. */
+		if (!tianma && (D[DSI_MODE_CTRL / 4] & 0x3u) != 1u)
 			D[DSI_MODE_CTRL / 4] =
 				(D[DSI_MODE_CTRL / 4] & ~0x3u) | 1u;
 		if (!(D[DSI_PHY_LCCON / 4] & 1u))
 			D[DSI_PHY_LCCON / 4] |= 1u;
 
-		if (panel_kind == 1) {
-			int fails = disp_tianma_init(D, panel_kind);
-
-			klog_hex("nikel-disp: tianma init failures=",
-				 (unsigned int)fails);
-			disp_dsi_vm_write(D, 0x51, 200);
-		} else {
-			/* BOE and Tianma phantom_2: use the common vendor
-			 * wake tail, 0x11, 120 ms, 0x29, 20 ms, then 0x51
-			 * brightness.  On phantom_2 LK has already reset and
-			 * initialized the panel; do not pulse GPIO180 or
-			 * replay the init table. */
-			disp_dsi_vm_write(D, 0x11, 0);
-			sleep_ms(120);
-			disp_dsi_vm_write(D, 0x29, 0);
-			sleep_ms(20);
-			disp_dsi_vm_write(D, 0x51, 200);
-		}
+		/* The NT35596 phantom must not replay the init table or pulse
+		 * GPIO180; all Tianma variants use the common wake tail. */
+		disp_dsi_vm_write(D, 0x11, 0);
+		sleep_ms(120);
+		disp_dsi_vm_write(D, 0x29, 0);
+		sleep_ms(20);
+		disp_dsi_vm_write(D, 0x51, 200);
 	}
 	klog("nikel-disp: RDMA0 -> DSI0 programmed (vendor GMC 0x00c400a8, SRAM FIFO 0x880000a8)\n");
 }

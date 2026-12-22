@@ -29,7 +29,9 @@
 
 #include <cutils/native_handle.h>
 #include <drm/drm_fourcc.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <linux/dma-buf.h>
 #include <unistd.h>
 
 #include <android/log.h>
@@ -60,6 +62,21 @@ constexpr const char* kInterlacedName = "android.hardware.graphics.common.Interl
 constexpr const char* kChromaSitingName = "android.hardware.graphics.common.ChromaSiting";
 constexpr const char* kPlaneComponentName =
         "android.hardware.graphics.common.PlaneLayoutComponentType";
+
+/* The Mali-T880 is not coherent with the CPU.  AHardwareBuffer CPU access
+ * goes through IMapper lock()/unlock(); without DMA_BUF_IOCTL_SYNC the GPU
+ * can read stale 64-byte cache lines from DRAM (visible as horizontal stripe
+ * tearing in launcher icons).  Use the dma-buf ownership ioctl when the heap
+ * supports it, and keep msync() as a fallback for older kernels. */
+static int dmabufSync(int fd, uint64_t flags) {
+    struct dma_buf_sync sync = {};
+    sync.flags = flags;
+    return ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+}
+
+static void dmabufStartCpuAccess(int fd) {
+    (void)dmabufSync(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
+}
 
 struct Buffer {
     native_handle_t* handle = nullptr;
@@ -255,6 +272,7 @@ AIMapper_Error lockImpl(buffer_handle_t handle, uint64_t cpuUsage, ARect accessR
         }
         b->map = p;
     }
+    dmabufStartCpuAccess(b->fd);
     *outData = b->map;
     return AIMAPPER_ERROR_NONE;
 }
@@ -262,9 +280,16 @@ AIMapper_Error lockImpl(buffer_handle_t handle, uint64_t cpuUsage, ARect accessR
 AIMapper_Error unlockImpl(buffer_handle_t handle, int* releaseFence) {
     if (releaseFence) *releaseFence = -1;
     std::lock_guard<std::mutex> lock(registryMutex());
-    if (!findBuffer(handle)) {
+    Buffer* b = findBuffer(handle);
+    if (!b) {
         LOGE("unlock: unknown handle %p", handle);
         return AIMAPPER_ERROR_BAD_BUFFER;
+    }
+    if (dmabufSync(b->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW) < 0 &&
+        b->map != MAP_FAILED) {
+        /* Older kernels/imported heaps may not implement the dma-buf sync
+         * ioctl.  msync() is the best available cache clean/invalidate. */
+        (void)msync(b->map, b->size, MS_SYNC);
     }
     return AIMAPPER_ERROR_NONE;
 }
@@ -274,9 +299,8 @@ AIMapper_Error flushLockedBufferImpl(buffer_handle_t handle) {
     Buffer* b = findBuffer(handle);
     if (!b) return AIMAPPER_ERROR_BAD_BUFFER;
     if (b->map != MAP_FAILED) {
-        // dma-buf system heap is cache-coherent on this platform; ignore
-        // msync() errors rather than failing a valid flush.
-        (void)msync(b->map, b->size, MS_SYNC);
+        if (dmabufSync(b->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE) < 0)
+            (void)msync(b->map, b->size, MS_SYNC);
     }
     return AIMAPPER_ERROR_NONE;
 }
@@ -286,7 +310,8 @@ AIMapper_Error rereadLockedBufferImpl(buffer_handle_t handle) {
     Buffer* b = findBuffer(handle);
     if (!b) return AIMAPPER_ERROR_BAD_BUFFER;
     if (b->map != MAP_FAILED) {
-        (void)msync(b->map, b->size, MS_INVALIDATE | MS_SYNC);
+        if (dmabufSync(b->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) < 0)
+            (void)msync(b->map, b->size, MS_INVALIDATE | MS_SYNC);
     }
     return AIMAPPER_ERROR_NONE;
 }
