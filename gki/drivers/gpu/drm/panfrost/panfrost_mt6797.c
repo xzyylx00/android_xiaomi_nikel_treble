@@ -422,9 +422,20 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	if (IS_ERR(core))
 		return PTR_ERR(core);
 
-	mt->vgpu = devm_regulator_get(dev, "mali");
-	if (IS_ERR(mt->vgpu))
-		return PTR_ERR(mt->vgpu);
+	/*
+	 * Some nikel boards do not populate the external FAN53555 GPU buck;
+	 * its I2C probe fails with -ENXIO and the regulator supply then stays
+	 * in -EPROBE_DEFER forever, which is why Panfrost retried and never
+	 * created renderD128.  Treat the board regulator as optional: the
+	 * MT6351 BUCK_VGPU is programmed directly below and can power the
+	 * GPU on those boards.
+	 */
+	mt->vgpu = devm_regulator_get_optional(dev, "mali");
+	if (IS_ERR(mt->vgpu)) {
+		dev_warn(dev, "mt6797: no usable mali regulator (%ld), using MT6351 BUCK_VGPU\n",
+			 PTR_ERR(mt->vgpu));
+		mt->vgpu = NULL;
+	}
 
 	mt->infracfg = syscon_regmap_lookup_by_phandle(np, "mediatek,infracfg");
 	if (IS_ERR(mt->infracfg))
@@ -453,12 +464,16 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	if (ret)
 		goto err_put_reset;
 
-	ret = regulator_get_voltage(mt->vgpu);
-	if (ret < 0) {
-		dev_err_probe(dev, ret, "failed to read VGPU voltage\n");
-		goto err_put_reset;
+	if (mt->vgpu) {
+		ret = regulator_get_voltage(mt->vgpu);
+		if (ret < 0) {
+			dev_err_probe(dev, ret, "failed to read VGPU voltage\n");
+			goto err_put_reset;
+		}
+		dev_info(dev, "mt6797: VGPU inherited at %d uV\n", ret);
+	} else {
+		dev_info(dev, "mt6797: using MT6351 BUCK_VGPU for the GPU rail\n");
 	}
-	dev_info(dev, "mt6797: VGPU inherited at %d uV\n", ret);
 
 	opp = mt6797_opp_for_khz((u32)mt6797_rate_khz);
 	if (!opp) {
@@ -473,26 +488,28 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	 * makes the linear FAN53555 map land on the nearest VSEL code instead
 	 * of rounding every request up one 12.826 mV step.
 	 */
-	ret = regulator_set_voltage(mt->vgpu,
-				    opp->uv - MT6797_VGPU_STEP_UV / 2,
-				    opp->uv + MT6797_VGPU_STEP_UV / 2);
-	if (ret) {
-		dev_err_probe(dev, ret, "failed to set VGPU for %u kHz (%u uV)\n",
-			      opp->khz, opp->uv);
-		goto err_put_reset;
+	if (mt->vgpu) {
+		ret = regulator_set_voltage(mt->vgpu,
+					    opp->uv - MT6797_VGPU_STEP_UV / 2,
+					    opp->uv + MT6797_VGPU_STEP_UV / 2);
+		if (ret) {
+			dev_err_probe(dev, ret, "failed to set VGPU for %u kHz (%u uV)\n",
+				      opp->khz, opp->uv);
+			goto err_put_reset;
+		}
+		vsel = regulator_get_voltage(mt->vgpu);
+		if ((int)vsel < 0) {
+			ret = (int)vsel;
+			dev_err_probe(dev, ret, "failed to read back VGPU voltage\n");
+			goto err_put_reset;
+		}
+		dev_info(dev, "mt6797: VGPU set to %d uV for %u kHz OPP (%u uV)\n",
+			 (int)vsel, opp->khz, opp->uv);
+		if (vsel + MT6797_VGPU_STEP_UV < opp->uv ||
+		    vsel > opp->uv + MT6797_VGPU_STEP_UV)
+			dev_warn(dev, "mt6797: VGPU %u uV is not the %u uV OPP point\n",
+				 vsel, opp->uv);
 	}
-	vsel = regulator_get_voltage(mt->vgpu);
-	if ((int)vsel < 0) {
-		ret = (int)vsel;
-		dev_err_probe(dev, ret, "failed to read back VGPU voltage\n");
-		goto err_put_reset;
-	}
-	dev_info(dev, "mt6797: VGPU set to %d uV for %u kHz OPP (%u uV)\n",
-		 (int)vsel, opp->khz, opp->uv);
-	if (vsel + MT6797_VGPU_STEP_UV < opp->uv ||
-	    vsel > opp->uv + MT6797_VGPU_STEP_UV)
-		dev_warn(dev, "mt6797: VGPU %u uV is not the %u uV OPP point\n",
-			 vsel, opp->uv);
 
 	mt6797_log_inherited(dev, mt);
 
@@ -524,12 +541,16 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 	if (ret)
 		goto err_ldo;
 
-	ret = regulator_enable(mt->vgpu);
-	if (ret)
-		goto err_ldo;
-
-	dev_info(dev, "mt6797: VGPU on at %d uV, enabled=%d\n",
-		 regulator_get_voltage(mt->vgpu), regulator_is_enabled(mt->vgpu));
+	if (mt->vgpu) {
+		ret = regulator_enable(mt->vgpu);
+		if (ret)
+			goto err_ldo;
+		dev_info(dev, "mt6797: VGPU on at %d uV, enabled=%d\n",
+			 regulator_get_voltage(mt->vgpu),
+			 regulator_is_enabled(mt->vgpu));
+	} else {
+		dev_info(dev, "mt6797: MT6351 BUCK_VGPU enabled for GPU\n");
+	}
 	return 0;
 
 err_ldo:
@@ -646,7 +667,8 @@ static void mt6797_unpower_late(struct panfrost_device *pfdev)
 {
 	struct panfrost_mt6797 *mt = pfdev->platform_data;
 
-	regulator_disable(mt->vgpu);
+	if (mt->vgpu)
+		regulator_disable(mt->vgpu);
 	regmap_write(mt->infracfg, MT6797_GPULDO_EN, 0);
 }
 

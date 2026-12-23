@@ -93,6 +93,7 @@
 #define DCS_SHORT_WRITE_1	0x15
 
 #define NK_MAX_BRIGHTNESS	255
+#define NK_MIN_BRIGHTNESS	16
 #define NK_DEFAULT_BRIGHTNESS	200
 #define NK_DEFAULT_EN_GPIO	50
 
@@ -255,6 +256,8 @@ static int nk_backlight_update_status(struct backlight_device *bd)
 	if (bd->props.power != FB_BLANK_UNBLANK ||
 	    bd->props.fb_blank != FB_BLANK_UNBLANK)
 		level = 0;
+	else if (level < NK_MIN_BRIGHTNESS)
+		level = NK_MIN_BRIGHTNESS;
 	level = min(level, (u32)NK_MAX_BRIGHTNESS);
 
 	mutex_lock(&bl->lock);

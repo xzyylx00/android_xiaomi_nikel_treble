@@ -3,9 +3,14 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <dirent.h>
+#include <string>
 #include <vector>
 
 #include <system/camera_metadata.h>
@@ -22,6 +27,45 @@ namespace {
 
 constexpr char kCameraId[] = "device@1.1/internal/0";
 constexpr char kFlashlightBrightness[] = "/sys/class/leds/flashlight/brightness";
+constexpr const char* kTorchBrightnessCandidates[] = {
+        "/sys/class/leds/flashlight/brightness",
+        "/sys/class/leds/white:flash/brightness",
+        "/sys/class/leds/yellow:flash/brightness",
+};
+
+static std::string findTorchBrightness() {
+    for (const char* path : kTorchBrightnessCandidates) {
+        if (access(path, F_OK) == 0)
+            return path;
+    }
+    DIR* dir = opendir("/sys/class/leds");
+    if (dir) {
+        std::string best;
+        std::string listed;
+        struct dirent* ent;
+        while ((ent = readdir(dir)) != nullptr) {
+            if (ent->d_name[0] == '.')
+                continue;
+            if (!listed.empty())
+                listed += ",";
+            listed += ent->d_name;
+            std::string candidate = std::string("/sys/class/leds/") + ent->d_name +
+                                    "/brightness";
+            if (access(candidate.c_str(), F_OK) != 0)
+                continue;
+            const std::string name(ent->d_name);
+            if (best.empty() || name.find("flash") != std::string::npos ||
+                name == "flashlight")
+                best = candidate;
+        }
+        closedir(dir);
+        ALOGI("torch camera: LED entries=%s selected=%s", listed.c_str(),
+              best.empty() ? "(none)" : best.c_str());
+        if (!best.empty())
+            return best;
+    }
+    return kFlashlightBrightness;
+}
 
 using aidl::android::hardware::camera::common::Status;
 using aidl::android::hardware::camera::common::TorchModeStatus;
@@ -131,9 +175,10 @@ ndk::ScopedAStatus CameraDevice::openInjectionSession(
 ndk::ScopedAStatus CameraDevice::setTorchMode(bool on) {
     std::lock_guard<std::mutex> guard(mTorchLock);
 
-    const int fd = ::open(kFlashlightBrightness, O_WRONLY | O_CLOEXEC);
+    const std::string brightness_path = findTorchBrightness();
+    const int fd = ::open(brightness_path.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
-        ALOGE("torch camera: cannot open %s: %s", kFlashlightBrightness, strerror(errno));
+        ALOGE("torch camera: cannot open %s: %s", brightness_path.c_str(), strerror(errno));
         auto callback = mState->getCallback();
         if (callback) {
             callback->torchModeStatusChange(kCameraId, TorchModeStatus::NOT_AVAILABLE);
@@ -141,14 +186,38 @@ ndk::ScopedAStatus CameraDevice::setTorchMode(bool on) {
         return statusError(Status::INTERNAL_ERROR);
     }
 
-    const char* value = on ? "255" : "0";
+    char value[16];
+    if (on) {
+        int max_brightness = 255;
+        char max_path[256];
+        snprintf(max_path, sizeof(max_path), "%s", brightness_path.c_str());
+        char* slash = strrchr(max_path, '/');
+        if (slash) {
+            snprintf(slash + 1, sizeof(max_path) - (slash + 1 - max_path), "max_brightness");
+        }
+        const int max_fd = ::open(max_path, O_RDONLY | O_CLOEXEC);
+        if (max_fd >= 0) {
+            char buf[16];
+            const ssize_t n = read(max_fd, buf, sizeof(buf) - 1);
+            close(max_fd);
+            if (n > 0) {
+                buf[n] = '\0';
+                const int parsed = atoi(buf);
+                if (parsed > 0 && parsed <= 255)
+                    max_brightness = parsed;
+            }
+        }
+        snprintf(value, sizeof(value), "%d", max_brightness);
+    } else {
+        snprintf(value, sizeof(value), "0");
+    }
     const size_t length = strlen(value);
     const ssize_t written = write(fd, value, length);
     const int savedErrno = errno;
     close(fd);
 
     if (written != static_cast<ssize_t>(length)) {
-        ALOGE("torch camera: write %s to %s failed: %s", value, kFlashlightBrightness,
+        ALOGE("torch camera: write %s to %s failed: %s", value, brightness_path.c_str(),
               strerror(savedErrno));
         return statusError(Status::INTERNAL_ERROR);
     }

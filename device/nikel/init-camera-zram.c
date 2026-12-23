@@ -4543,11 +4543,18 @@ static void touch_power_on(void)
 	/* Camera modules: camsys clock provider first, then the flash/lens,
 	 * the SENINF capture driver (it registers the sensor MCLKs and the
 	 * async notifier), and finally the two sensors. */
+	/* KernelSU must load as early as possible (manual_insmod / late-load
+	 * mode still enforces SELinux, so first-stage pid-1 load is preferred).
+	 * The kernel carries the ksu_exports shim, so all symbols resolve. */
+	{
+		int krc = load_module("/lib/modules/kernelsu.ko");
+
+		klog_hex("/lib/modules/kernelsu.ko", (unsigned int)-krc);
+	}
+
 	klog("NIKEL_CAMERA_TEST: loading camera modules\n");
 	{
 		static const char *cammods[] = {
-			/* zram kernel has CONFIG_LEDS_CLASS_FLASH off; this
-			 * out-of-tree module provides the flash class core. */
 			"/lib/modules/led-class-flash.ko",
 			"/lib/modules/clk-mt6797-cam.ko",
 			"/lib/modules/leds-lm3643.ko",
@@ -4593,6 +4600,7 @@ static void touch_power_on(void)
 	/* Panfrost and its DRM/scheduler helpers, after the GPU clock tree. */
 	{
 		static const char *gpumods[] = {
+			"/lib/modules/fan53555.ko",
 			"/lib/modules/drm.ko",
 			"/lib/modules/gpu-sched.ko",
 			"/lib/modules/drm_shmem_helper.ko",

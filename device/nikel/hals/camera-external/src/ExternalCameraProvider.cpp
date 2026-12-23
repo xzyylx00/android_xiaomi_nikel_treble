@@ -144,9 +144,24 @@ ndk::ScopedAStatus ExternalCameraProvider::getCameraIdList(std::vector<std::stri
     if (_aidl_return == nullptr) {
         return fromStatus(Status::ILLEGAL_ARGUMENT);
     }
-    // External camera HAL always report 0 camera, and extra cameras
-    // are just reported via cameraDeviceStatusChange callbacks
-    *_aidl_return = {};
+    // Built-in MT6797 cameras are discovered by the hotplug thread.  Wait
+    // briefly so CameraService's startup findFlashUnits() sees them; if the
+    // list is empty at that point camera 0 is missing from its torch map and
+    // QS reports the flashlight as occupied/non-existent until a restart.
+    for (int i = 0; i < 200; ++i) {
+        {
+            Mutex::Autolock _l(mLock);
+            if (!mCameraStatusMap.empty())
+                break;
+        }
+        usleep(5000);
+    }
+    {
+        Mutex::Autolock _l(mLock);
+        _aidl_return->clear();
+        for (const auto& pair : mCameraStatusMap)
+            _aidl_return->push_back(pair.first);
+    }
     return fromStatus(Status::OK);
 }
 
