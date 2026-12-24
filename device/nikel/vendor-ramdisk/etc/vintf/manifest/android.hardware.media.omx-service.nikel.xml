@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    VINTF fragment for the MTK OMX HAL. Without this entry hwservicemanager
+    reports Transport::EMPTY for android.hardware.media.omx@1.0 and both
+    registerAsService() and IOmxStore::getService() fail with
+    "must be in VINTF manifest in order to register/get" (verified on the
+    LineageOS 22.2 GSI, Android 15 BP1A.250505.005).
+
+    Target level follows the existing nikel vendor manifest (target-level 7).
+-->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.media.omx</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>IOmx</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IOmxStore</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>

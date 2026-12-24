@@ -54,9 +54,13 @@ static std::string findTorchBrightness() {
             if (access(candidate.c_str(), F_OK) != 0)
                 continue;
             const std::string name(ent->d_name);
-            if (best.empty() || name.find("flash") != std::string::npos ||
-                name == "flashlight")
-                best = candidate;
+            /* Never touch button-backlight or other LEDs: only the
+             * LM3643 flash-class devices (white:flash/yellow:flash) or an
+             * explicitly named flashlight node are valid torch targets. */
+            if (name == "flashlight" || name.find("flash") != std::string::npos) {
+                if (best.empty() || name == "flashlight")
+                    best = candidate;
+            }
         }
         closedir(dir);
         ALOGI("torch camera: LED entries=%s selected=%s", listed.c_str(),

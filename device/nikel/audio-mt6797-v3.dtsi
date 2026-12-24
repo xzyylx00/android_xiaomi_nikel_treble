@@ -1,0 +1,103 @@
+/*
+ * Mainline 6.6 ASoC nodes for MT6797 (Helio X20) + MT6351 codec on nikel.
+ *
+ * v3 (2026-12-09): boot-safe variant.
+ *
+ * v2 added a second "syscon@10006000" + "power-controller" with a
+ * "power-domain@4" child.  That hangs the v2 audio Image at 0.83 s:
+ *
+ *   scpsys_probe -> scpsys_add_one_domain -> scpsys_power_on
+ *                -> strcmp(pd->genpd.name, "mfg")  with name == NULL
+ *
+ * drivers/pmdomain/mediatek/mtk-pm-domains.c assigns pd->genpd.name from
+ * the domain data *after* it calls scpsys_power_on(), and the MT6797 AUDIO
+ * entry is the only domain without MTK_SCPD_KEEP_DEFAULT_OFF.  Any DTB that
+ * makes the kernel register AUDIO domain 4 therefore panics that kernel,
+ * whichever provider the domain is attached to.
+ *
+ * The safe boot DTB therefore does NOT declare the AUDIO power domain and
+ * the AFE has no "power-domains" property.  This is valid for the v14
+ * Image (no SND/audio data at all), the p21 first-stage mini kernel (no
+ * AUDIO domain data), and the v2 audio Image (SND + AUDIO data, but no
+ * domain node to register -> no crash).
+ *
+ * For a kernel that carries the mtk-pm-domains ordering fix, build this
+ * file with -DNIKEL_AUDIO_PD: it then adds power-domain@4 to the *existing*
+ * gpu_power provider (no duplicate syscon/power-controller node) and gives
+ * the AFE "power-domains = <&gpu_power 4>".  Do not use that variant with
+ * Image 32fa1900….
+ *
+ * Clock IDs are the 6.6 dt-bindings values
+ * (include/dt-bindings/clock/mt6797-clk.h):
+ *   CLK_INFRA_AUDIO=50, CLK_INFRA_AUDIO_26M=77,
+ *   CLK_INFRA_AUDIO_26M_PAD_TOP=78, CLK_TOP_MUX_AUDIO=20,
+ *   CLK_TOP_MUX_AUD_INTBUS=21, CLK_TOP_SYSPLL3_D4=48,
+ *   CLK_TOP_SYSPLL1_D4=38.
+ */
+
+&{/soc} {
+	afe: mt6797-afe@11220000 {
+		compatible = "mediatek,mt6797-audio";
+		reg = <0x11220000 0x1000>;	/* AFE_MAX_REGISTER = 0x084c */
+		/*
+		 * AFE IRQ is SPI 151, level-low (3.18 audiosys / mt_soc_dl1
+		 * both use <GIC_SPI 151 IRQ_TYPE_LEVEL_LOW>).  Route it
+		 * through the MT6797 sysirq so the sysirq driver programs the
+		 * polarity; the AFE module keeps IRQF_TRIGGER_NONE.
+		 */
+		interrupt-parent = <&nikelsysirq>;
+		interrupts = <0x00 0x97 0x08>;	/* SPI 151, level low */
+#ifdef NIKEL_AUDIO_PD
+		power-domains = <&gpu_power 0x04>;
+#endif
+		clocks = <&infracfg 50>,	/* infra_sys_audio_clk */
+			 <&infracfg 77>,	/* infra_sys_audio_26m */
+			 <&infracfg 78>,	/* mtkaif_26m_clk */
+			 <&topckgen 20>,	/* top_mux_audio */
+			 <&topckgen 21>,	/* top_mux_aud_intbus */
+			 <&topckgen 48>,	/* top_sys_pll3_d4 */
+			 <&topckgen 38>,	/* top_sys_pll1_d4 */
+			 <&clk26m>;		/* top_clk26m_clk */
+		clock-names = "infra_sys_audio_clk",
+			      "infra_sys_audio_26m",
+			      "mtkaif_26m_clk",
+			      "top_mux_audio",
+			      "top_mux_aud_intbus",
+			      "top_sys_pll3_d4",
+			      "top_sys_pll1_d4",
+			      "top_clk26m_clk";
+	};
+};
+
+#ifdef NIKEL_AUDIO_PD
+/*
+ * Reuse the live DT's existing SPM/scpsys provider (power-controller@10006000
+ * -> power-controller, label gpu_power).  No duplicate syscon@10006000 and
+ * no second provider.
+ */
+&gpu_power {
+	power-domain@4 {	/* MT6797_POWER_DOMAIN_AUDIO */
+		reg = <0x04>;
+		#power-domain-cells = <0x00>;
+	};
+};
+#endif
+
+/*
+ * The codec must be a direct child of the PMIC wrapper so the codec driver's
+ * dev_get_regmap(dev->parent) finds the pwrap 16-bit regmap.  It is appended
+ * after "pmic" so pwrap_probe()'s np->child (the first child) stays the PMIC.
+ */
+&{/soc/pwrap@1000d000} {
+	mt6351_snd: mt6351-sound {
+		compatible = "mediatek,mt6351-sound";
+	};
+};
+
+/ {
+	sound {
+		compatible = "mediatek,mt6797-mt6351-sound";
+		mediatek,platform = <&afe>;
+		mediatek,audio-codec = <&mt6351_snd>;
+	};
+};

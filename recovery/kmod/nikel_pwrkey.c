@@ -77,39 +77,47 @@ static void nk_rtc_trigger(struct regmap *regmap)
 	}
 }
 
-static int nk_pwr_reboot_notifier(struct notifier_block *nb,
-				  unsigned long action, void *data)
-{
-	struct nk_pwr *p = container_of(nb, struct nk_pwr, reboot_nb);
-	const char *cmd = data;
-	unsigned int v;
-
-	/*
-	 * MTK's LK reads RTC_PDN1 bits 4..5 to decide whether to boot the
-	 * recovery image.  The old 3.18 kernel set them from arch_reset() for
-	 * the "recovery" reboot command; the mainline PSCI/WDT restart path
-	 * has no such hook, so write the marker before the watchdog resets.
-	 */
-	if (action == SYS_RESTART && cmd && !strcmp(cmd, "recovery")) {
-		if (!regmap_read(p->regmap, MT6351_RTC_PDN1, &v)) {
-			v &= ~RTC_PDN1_RECOVERY_MASK;
-			v |= RTC_PDN1_RECOVERY;
-			regmap_write(p->regmap, MT6351_RTC_PDN1, v);
-			nk_rtc_trigger(p->regmap);
-			dev_info(p->dev,
-				 "marked RTC recovery boot (PDN1=%04x)\n", v);
-		}
-	}
-
-	return NOTIFY_DONE;
-}
-
 static void nk_rtc_unlock(struct regmap *regmap)
 {
 	regmap_write(regmap, MT6351_RTC_PROT, RTC_PROT_UNLOCK1);
 	nk_rtc_trigger(regmap);
 	regmap_write(regmap, MT6351_RTC_PROT, RTC_PROT_UNLOCK2);
 	nk_rtc_trigger(regmap);
+}
+
+static int nk_pwr_reboot_notifier(struct notifier_block *nb,
+				  unsigned long action, void *data)
+{
+	struct nk_pwr *p = container_of(nb, struct nk_pwr, reboot_nb);
+	const char *cmd = data;
+	unsigned int v;
+	bool recovery;
+
+	if (action != SYS_RESTART && action != SYS_POWER_OFF)
+		return NOTIFY_DONE;
+
+	/*
+	 * MTK's LK reads RTC_PDN1 bits 4..5 to decide whether to boot the
+	 * recovery image.  The old 3.18 kernel set them in arch_reset() for
+	 * the "recovery" reboot command; the mainline PSCI/WDT restart path
+	 * has no such hook, so write or clear the marker here.  Clearing it
+	 * for every non-recovery restart (and poweroff) is important: LK
+	 * does not consume the bits, and a stale marker would make every
+	 * later "Reboot to System" boot recovery again.
+	 */
+	recovery = (action == SYS_RESTART && cmd && !strcmp(cmd, "recovery"));
+	nk_rtc_unlock(p->regmap);
+	if (!regmap_read(p->regmap, MT6351_RTC_PDN1, &v)) {
+		v &= ~RTC_PDN1_RECOVERY_MASK;
+		if (recovery)
+			v |= RTC_PDN1_RECOVERY;
+		regmap_write(p->regmap, MT6351_RTC_PDN1, v);
+		nk_rtc_trigger(p->regmap);
+		dev_info(p->dev, "RTC boot target %s (PDN1=%04x)\n",
+			 recovery ? "recovery" : "system", v);
+	}
+
+	return NOTIFY_DONE;
 }
 
 static int nk_pwr_poweroff_prepare(struct sys_off_data *data)

@@ -6,6 +6,7 @@
 #include "mtk-pm-domains.h"
 #include <dt-bindings/power/mt6797-power.h>
 
+#define MT6797_SPM_POWERON_CONFIG_EN	0x000
 #define MT6797_SPM_POWERON_CONFIG	0x0b160001
 #define MT6797_SPM_PWR_STATUS		0x180
 #define MT6797_SPM_PWR_STATUS_2ND	0x184
@@ -17,6 +18,30 @@
 #define MT6797_PWR_STATUS_MFG_ASYNC	BIT(13)
 #define MT6797_PWR_STATUS_MFG		BIT(12)
 #define MT6797_PWR_STATUS_MFG_CORE(n)	BIT(11 - (n))
+
+/* MFG_SRAM_CON (0x33c) bits, vendor clk-mt6797-pg.c:237-238. */
+#define MT6797_MFG_SRAM_PDN_BITS	GENMASK(1, 0)
+#define MT6797_MFG_SRAM_PDN_ACK_BITS	GENMASK(17, 16)
+#define MT6797_MFG_CORE_SRAM_PDN_ACK_BITS	GENMASK(23, 20)
+
+/*
+ * Bring-up diagnostics: the MT6351 BUCK_VGPU rail and the in-SoC GPU LDO
+ * bank.  The GPU core rail on nikel is the *external* FAN53555 buck
+ * (vendor mt_gpufreq.c:111 "VGPU_SET_BY_EXTIC", programmed over I2C7/0x60);
+ * MT6351 BUCK_VGPU is a separate always-on 1.21875 V rail
+ * (vendor mt6797.dtsi:437-445) that does not feed the MFG power switch.
+ * These registers let the MFG power-on failure say which of the two rails
+ * is actually alive on a unit we cannot touch.
+ */
+#define MT6797_MT6351_VGPU_CON0		0x0614
+#define MT6797_MT6351_VGPU_CON2		0x0618
+#define MT6797_MT6351_VGPU_VOSEL	0x061c
+#define MT6797_MT6351_VGPU_VOSEL_ON	0x061e
+
+#define MT6797_INFRACFG_GPULDO_EN	0xfbc
+#define MT6797_INFRACFG_GPULDO_VOSEL_0_3	0xfc0
+#define MT6797_INFRACFG_GPULDO_VOSEL_4_7	0xfc4
+#define MT6797_INFRACFG_GPULDO_VOSEL_8	0xfc8
 
 /*
  * The GPU platform code owns the MFG bus protection: it releases it only
@@ -90,6 +115,17 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6797[] = {
 		.spm_poweron_config = MT6797_SPM_POWERON_CONFIG,
 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
+	/*
+	 * MFG owns no regulator and no clock here on purpose.  The VGPU rail
+	 * is owned by the GPU platform code (panfrost_mt6797.c power_early),
+	 * which brings up the external FAN53555 buck before this domain is
+	 * powered (vendor mtk_config_platform.c:269-308 order: GPU LDOs ->
+	 * VGPU -> VCG -> mtcmos-mfg-async -> mtcmos-mfg -> cores).  Adding
+	 * MTK_SCPD_DOMAIN_SUPPLY here would make the power controller depend
+	 * on "mali-supply" and only restore the -EPROBE_DEFER the platform
+	 * fallback exists to avoid; MT6351 BUCK_VGPU is a different rail and
+	 * cannot substitute for it.
+	 */
 	[MT6797_POWER_DOMAIN_MFG] = {
 		.name = "mfg",
 		.sta_mask = MT6797_PWR_STATUS_MFG,

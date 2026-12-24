@@ -152,6 +152,10 @@ on property:nikel.connectivity.load=1
 
 
 on late-init
+    # LM3643 flash-class LEDs (leds-lm3643) are created by the first-stage
+    # camera module load; make the torch brightness writable by cameraserver.
+    chmod 0666 /sys/class/leds/white:flash/brightness
+    chmod 0666 /sys/class/leds/yellow:flash/brightness
     chmod 0666 /dev/fb0
     chown system graphics /dev/fb0
     # Mesa vendor EGL lives on the cust partition (the boot ramdisk is full).

@@ -10,6 +10,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_clk.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/regmap.h>
@@ -210,6 +211,154 @@ static int scpsys_regulator_disable(struct regulator *supply)
 	return supply ? regulator_disable(supply) : 0;
 }
 
+/*
+ * MT6797 MFG bring-up diagnostics.
+ *
+ * The MFG MTCMOS switch only closes when its VGPU supply is live.  On nikel
+ * that rail is the external FAN53555 buck, which the GPU platform code
+ * (panfrost_mt6797.c power_early) enables before genpd is asked to power
+ * this domain.  When Panfrost cannot get the "mali" regulator it falls back
+ * to MT6351 BUCK_VGPU; if that rail is not the one wired to the switch,
+ * MFG_PWR_CON latches PWR_ON|PWR_ON_2ND (0x1e -- the correct mid-sequence
+ * value) and PWR_STATUS bit 12 never asserts.  These dumps make that
+ * visible from one dmesg without a debugger on a unit we cannot touch.
+ */
+static bool scpsys_is_mt6797_mfg(struct scpsys_domain *pd)
+{
+	return pd->scpsys->soc_data == &mt6797_scpsys_data &&
+	       !strcmp(pd->genpd.name, "mfg");
+}
+
+static struct regmap *scpsys_mt6797_pwrap_regmap(void)
+{
+	struct device_node *np;
+	struct platform_device *pdev;
+	struct regmap *regmap;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6797-pwrap");
+	if (!np)
+		return ERR_PTR(-ENODEV);
+
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return ERR_PTR(-ENODEV);
+
+	regmap = dev_get_regmap(&pdev->dev, NULL);
+	put_device(&pdev->dev);
+
+	return regmap ?: ERR_PTR(-ENODEV);
+}
+
+static void scpsys_mt6797_mfg_dump_spm(struct scpsys_domain *pd, const char *tag)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	u32 pwrcon = 0, async_con = 0, ctl = 0, sram = 0, st = 0, st2 = 0;
+	u32 core[4] = { 0 };
+	int i;
+
+	regmap_read(scpsys->base, MT6797_SPM_POWERON_CONFIG_EN, &pwrcon);
+	regmap_read(scpsys->base, MT6797_SPM_MFG_ASYNC_PWR_CON, &async_con);
+	regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
+	regmap_read(scpsys->base, MT6797_SPM_MFG_SRAM_CON, &sram);
+	regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS, &st);
+	regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS_2ND, &st2);
+	for (i = 0; i < ARRAY_SIZE(core); i++)
+		regmap_read(scpsys->base, MT6797_SPM_MFG_CORE_PWR_CON(i), &core[i]);
+
+	dev_warn(scpsys->dev,
+		 "mfg diag %s: spm0=%#x async=%#x ctl=%#x sram=%#x st=%#x/%#x core=%#x/%#x/%#x/%#x\n",
+		 tag, pwrcon, async_con, ctl, sram, st, st2,
+		 core[0], core[1], core[2], core[3]);
+	dev_warn(scpsys->dev,
+		 "mfg diag %s: sram pdn=%#x pdn_ack=%#x core_pdn_ack=%#x; status mfg_async=%u mfg=%u cores=%#x\n",
+		 tag, (u32)(sram & MT6797_MFG_SRAM_PDN_BITS),
+		 (u32)(sram & MT6797_MFG_SRAM_PDN_ACK_BITS),
+		 (u32)(sram & MT6797_MFG_CORE_SRAM_PDN_ACK_BITS),
+		 !!(st & MT6797_PWR_STATUS_MFG_ASYNC),
+		 !!(st & MT6797_PWR_STATUS_MFG),
+		 (u32)((st >> 8) & GENMASK(3, 0)));
+}
+
+/*
+ * Dump the two candidate GPU rails.  "mali" is the rail Panfrost believes it
+ * owns (external FAN53555 on nikel); MT6351 BUCK_VGPU is what the fallback
+ * programs when that regulator is absent.  Both are read-only here.
+ */
+static void scpsys_mt6797_mfg_dump_rail(struct scpsys_domain *pd, const char *tag)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	struct device_node *np;
+	struct platform_device *gpu_pdev = NULL;
+	struct regulator *mali;
+	struct regmap *infracfg, *pwrap;
+	u32 ldo_en = 0, ldo03 = 0, ldo47 = 0, ldo8 = 0;
+	u32 con0 = 0, con2 = 0, vsel = 0, vsel_on = 0;
+	int en, uv;
+
+	dev_warn(scpsys->dev,
+		 "mfg diag %s: genpd supply=%s clocks=%d/%d\n", tag,
+		 pd->supply ? (regulator_is_enabled(pd->supply) ? "enabled" : "disabled")
+			    : "none (owned by GPU platform code)",
+		 pd->num_clks, pd->num_subsys_clks);
+
+	/* MT6351 BUCK_VGPU first: it is reachable even if the GPU node is not. */
+	pwrap = scpsys_mt6797_pwrap_regmap();
+	if (!IS_ERR(pwrap)) {
+		regmap_read(pwrap, MT6797_MT6351_VGPU_CON0, &con0);
+		regmap_read(pwrap, MT6797_MT6351_VGPU_CON2, &con2);
+		regmap_read(pwrap, MT6797_MT6351_VGPU_VOSEL, &vsel);
+		regmap_read(pwrap, MT6797_MT6351_VGPU_VOSEL_ON, &vsel_on);
+		dev_warn(scpsys->dev,
+			 "mfg diag %s: MT6351 BUCK_VGPU con0=%#x con2=%#x vsel=%#x vsel_on=%#x (en=%u)\n",
+			 tag, con0, con2, vsel, vsel_on, !!(con2 & BIT(0)));
+	} else {
+		dev_warn(scpsys->dev, "mfg diag %s: MT6351 pwrap regmap unavailable\n",
+			 tag);
+	}
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6797-mali");
+	if (!np) {
+		dev_warn(scpsys->dev, "mfg diag %s: no mediatek,mt6797-mali node\n", tag);
+		return;
+	}
+
+	gpu_pdev = of_find_device_by_node(np);
+	mali = gpu_pdev ? regulator_get_optional(&gpu_pdev->dev, "mali")
+			: ERR_PTR(-ENODEV);
+	if (IS_ERR(mali)) {
+		dev_warn(scpsys->dev,
+			 "mfg diag %s: GPU mali supply: error %ld%s\n", tag,
+			 PTR_ERR(mali),
+			 PTR_ERR(mali) == -EPROBE_DEFER ?
+			 " (provider never registered: VGPU rail absent)" : "");
+	} else {
+		en = regulator_is_enabled(mali);
+		uv = regulator_get_voltage(mali);
+		dev_warn(scpsys->dev,
+			 "mfg diag %s: GPU mali supply: enabled=%d voltage=%d uV\n",
+			 tag, en, uv);
+		regulator_put(mali);
+	}
+
+	infracfg = gpu_pdev ? syscon_regmap_lookup_by_phandle(gpu_pdev->dev.of_node,
+							     "mediatek,infracfg")
+			    : ERR_PTR(-ENODEV);
+	if (!IS_ERR(infracfg)) {
+		regmap_read(infracfg, MT6797_INFRACFG_GPULDO_EN, &ldo_en);
+		regmap_read(infracfg, MT6797_INFRACFG_GPULDO_VOSEL_0_3, &ldo03);
+		regmap_read(infracfg, MT6797_INFRACFG_GPULDO_VOSEL_4_7, &ldo47);
+		regmap_read(infracfg, MT6797_INFRACFG_GPULDO_VOSEL_8, &ldo8);
+		dev_warn(scpsys->dev,
+			 "mfg diag %s: GPULDO en=%#x vosel=%#x/%#x/%#x\n",
+			 tag, ldo_en, ldo03, ldo47, ldo8);
+	}
+
+	of_node_put(np);
+	if (gpu_pdev)
+		put_device(&gpu_pdev->dev);
+}
+
 static int scpsys_power_on(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
@@ -245,16 +394,32 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		u32 ctl0 = 0, sram0 = 0, st0 = 0, st20 = 0;
 
 		regmap_read(scpsys->base, pd->data->ctl_offs, &ctl0);
-		regmap_read(scpsys->base, 0x33c, &sram0);
-		regmap_read(scpsys->base, 0x180, &st0);
-		regmap_read(scpsys->base, 0x184, &st20);
-		dev_info(scpsys->dev, "mfg before: ctl=%#x sram=%#x st=%#x/%#x\n",
+		regmap_read(scpsys->base, MT6797_SPM_MFG_SRAM_CON, &sram0);
+		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS, &st0);
+		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS_2ND, &st20);
+		dev_warn(scpsys->dev, "mfg before: ctl=%#x sram=%#x st=%#x/%#x\n",
 			 ctl0, sram0, st0, st20);
+		if (scpsys_is_mt6797_mfg(pd)) {
+			scpsys_mt6797_mfg_dump_spm(pd, "pre-power");
+			scpsys_mt6797_mfg_dump_rail(pd, "pre-power");
+		}
 	}
 
 	/* subsys power on */
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+	if (scpsys_is_mt6797_mfg(pd)) {
+		u32 ctl = 0;
+
+		regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
+		dev_warn(scpsys->dev, "mfg diag after PWR_ON: ctl=%#x\n", ctl);
+	}
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+	if (scpsys_is_mt6797_mfg(pd)) {
+		u32 ctl = 0;
+
+		regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
+		dev_warn(scpsys->dev, "mfg diag after PWR_ON_2ND: ctl=%#x\n", ctl);
+	}
 
 	/* wait until PWR_ACK = 1 */
 	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp, MTK_POLL_DELAY_US,
@@ -263,12 +428,42 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		u32 ctl = 0, sram = 0, st = 0, st2 = 0;
 
 		regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
-		regmap_read(scpsys->base, 0x33c, &sram);
-		regmap_read(scpsys->base, 0x180, &st);
-		regmap_read(scpsys->base, 0x184, &st2);
+		regmap_read(scpsys->base, MT6797_SPM_MFG_SRAM_CON, &sram);
+		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS, &st);
+		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS_2ND, &st2);
 		dev_err(scpsys->dev,
 			"%s power ack failed: %d ctl=%#x sram=%#x st=%#x/%#x\n",
 			pd->genpd.name, ret, ctl, sram, st, st2);
+		if (scpsys_is_mt6797_mfg(pd)) {
+			/*
+			 * Order matters for the diagnosis: dump the rail while
+			 * the MTCMOS request is still latched, then clear it.
+			 */
+			scpsys_mt6797_mfg_dump_spm(pd, "TIMEOUT");
+			scpsys_mt6797_mfg_dump_rail(pd, "TIMEOUT");
+
+			/*
+			 * Roll the request back to the off state so a retry
+			 * starts from a clean MFG_PWR_CON instead of a latched
+			 * 0x1e.  Vendor power-down order (clk-mt6797-pg.c:
+			 * 1256-1290): ISO=1, CLK_DIS=1, RST_B=0, ON=0,
+			 * ON_2ND=0.
+			 */
+			regmap_set_bits(scpsys->base, pd->data->ctl_offs,
+					PWR_ISO_BIT);
+			regmap_set_bits(scpsys->base, pd->data->ctl_offs,
+					PWR_CLK_DIS_BIT);
+			regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+					  PWR_RST_B_BIT);
+			regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+					  PWR_ON_2ND_BIT);
+			regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+					  PWR_ON_BIT);
+			regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
+			dev_warn(scpsys->dev,
+				 "mfg diag rollback: ctl=%#x (MTCMOS request cleared, off state is 0x12)\n",
+				 ctl);
+		}
 		goto err_pwr_ack;
 	}
 
@@ -298,7 +493,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		regmap_read(scpsys->base, MT6797_SPM_MFG_SRAM_CON, &sram);
 		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS, &st);
 		regmap_read(scpsys->base, MT6797_SPM_PWR_STATUS_2ND, &st2);
-		dev_info(scpsys->dev,
+		dev_warn(scpsys->dev,
 			 "%s on: ctl=%#x sram=%#x st=%#x/%#x\n",
 			 pd->genpd.name, ctl, sram, st, st2);
 	}

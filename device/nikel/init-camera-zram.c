@@ -4601,6 +4601,10 @@ static void touch_power_on(void)
 	{
 		static const char *gpumods[] = {
 			"/lib/modules/fan53555.ko",
+			/* RT5735 @0x1c: the GPU buck on units without FAN53555.
+			 * Loading it before panfrost lets the "mali-alt" supply
+			 * resolve on those boards instead of deferring forever. */
+			"/lib/modules/rt5735-regulator.ko",
 			"/lib/modules/drm.ko",
 			"/lib/modules/gpu-sched.ko",
 			"/lib/modules/drm_shmem_helper.ko",

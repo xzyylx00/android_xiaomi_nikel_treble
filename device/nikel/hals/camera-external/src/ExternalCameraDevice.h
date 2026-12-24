@@ -106,6 +106,12 @@ class ExternalCameraDevice : public BnCameraDevice {
 
     status_t calculateMinFps(::android::hardware::camera::common::V1_0::helper::CameraMetadata*);
 
+    // nikel: advertise ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS so
+    // the camera1 (API1) shim stops bounding the video size list with the
+    // MediaProfiles encoder caps.  See the definition for the full story.
+    status_t initRecommendedStreamConfigurations(
+            ::android::hardware::camera::common::V1_0::helper::CameraMetadata*);
+
     static void getFrameRateList(int fd, double fpsUpperBound, SupportedV4L2Format* format);
 
     static void updateFpsBounds(int fd, CroppingType cropType,
@@ -168,6 +174,9 @@ class ExternalCameraDevice : public BnCameraDevice {
             ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM,
             ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS,
             ANDROID_SCALER_CROPPING_TYPE,
+            // nikel: lets the camera1 (API1) shim bound preview/video/still
+            // sizes from real capture configurations instead of MediaProfiles.
+            ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS,
             ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE,
             ANDROID_SENSOR_INFO_MAX_FRAME_DURATION,
             ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE,

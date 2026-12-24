@@ -423,18 +423,35 @@ static int mt6797_power_early(struct panfrost_device *pfdev)
 		return PTR_ERR(core);
 
 	/*
-	 * Some nikel boards do not populate the external FAN53555 GPU buck;
-	 * its I2C probe fails with -ENXIO and the regulator supply then stays
-	 * in -EPROBE_DEFER forever, which is why Panfrost retried and never
-	 * created renderD128.  Treat the board regulator as optional: the
-	 * MT6351 BUCK_VGPU is programmed directly below and can power the
-	 * GPU on those boards.
+	 * The GPU rail has two board populations: FAN53555 @0x60 (BOE) and
+	 * RT5735 @0x1c (units without the FAN53555).  Both are described in
+	 * DT; only one chip is populated.  Try "mali" first so the BOE path
+	 * is unchanged, then fall back to "mali-alt".  -ENODEV means the
+	 * DT property is absent or the provider never bound; -EPROBE_DEFER
+	 * must be propagated (do not swallow it) so the core retries once
+	 * the i2c driver has probed.
 	 */
 	mt->vgpu = devm_regulator_get_optional(dev, "mali");
 	if (IS_ERR(mt->vgpu)) {
-		dev_warn(dev, "mt6797: no usable mali regulator (%ld), using MT6351 BUCK_VGPU\n",
-			 PTR_ERR(mt->vgpu));
-		mt->vgpu = NULL;
+		int mali_err = PTR_ERR(mt->vgpu);
+
+		mt->vgpu = devm_regulator_get_optional(dev, "mali-alt");
+		if (IS_ERR(mt->vgpu)) {
+			int alt_err = PTR_ERR(mt->vgpu);
+
+			mt->vgpu = NULL;
+			if (mali_err == -EPROBE_DEFER || alt_err == -EPROBE_DEFER) {
+				dev_warn(dev,
+					 "mt6797: GPU rail providers not ready (mali=%d mali-alt=%d), deferring\n",
+					 mali_err, alt_err);
+				return -EPROBE_DEFER;
+			}
+			dev_warn(dev,
+				 "mt6797: no usable GPU rail (mali=%d mali-alt=%d); no external buck on this board\n",
+				 mali_err, alt_err);
+		} else {
+			dev_info(dev, "mt6797: using RT5735 \"mali-alt\" GPU rail\n");
+		}
 	}
 
 	mt->infracfg = syscon_regmap_lookup_by_phandle(np, "mediatek,infracfg");

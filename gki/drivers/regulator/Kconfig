@@ -1202,6 +1202,23 @@ config REGULATOR_RT5739
 	  This driver can also be built as a module. If so, the module
 	  will be called rt5739.
 
+config REGULATOR_RT5735
+	tristate "Richtek RT5735 Regulator"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  This adds support for the Richtek RT5735 synchronous step-down
+	  converter, exposed as a voltage regulator.
+
+	  On MediaTek MT6797 boards (Xiaomi Redmi Note 4 "nikel") this chip
+	  is the external GPU buck on I2C address 0x1c and is the supply for
+	  the MFG power domain on board variants that do not populate the
+	  FAN53555.  It is programmed through a 7-bit VSEL code giving
+	  600000 uV + code * 6250 uV.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called rt5735-regulator.
+
 config REGULATOR_RT5759
 	tristate "Richtek RT5759 Regulator"
 	depends on I2C

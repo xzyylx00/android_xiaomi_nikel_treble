@@ -95,7 +95,7 @@ done
 [ "$st" = device ] || { echo "adb device not ready" >&2; exit 1; }
 
 STAMP=$(date +%Y%m%d-%H%M%S)
-OUT="$ROOT/handoff/gpu/2026-12-02/sf-runtime-$STAMP"
+OUT="${SF_RUNTIME_OUT:-/tmp/sf-runtime-$STAMP}"
 mkdir -p "$OUT"
 
 echo "deploying composer..."

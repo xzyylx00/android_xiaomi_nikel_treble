@@ -3,6 +3,7 @@
 /* Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org> */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/reset.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -18,15 +19,92 @@
 #include "panfrost_mmu.h"
 #include "panfrost_perfcnt.h"
 
-static int panfrost_reset_init(struct panfrost_device *pfdev)
+#define PF_STAGE(pfdev, name, ret) \
+	dev_info((pfdev)->dev, "panfrost: stage %s ret=%d%s\n", \
+		 (name), (ret), (ret) == -EPROBE_DEFER ? " (EPROBE_DEFER)" : "")
+
+/*
+ * -EPROBE_DEFER from a regulator lookup normally means "the provider is not
+ * ready yet, probe again later".  On MT6797 the GPU buck itself (FAN53555 or
+ * RT5735) can be missing from this kernel entirely, while platform_ops already
+ * programmed a fallback rail; continuing is what keeps the GPU from deferring
+ * forever.  Such a deferral must still be visible: report the supply, the error
+ * and the caller once per probe, and warn loudly once the same deferral has
+ * been seen more than PANFROST_DEFER_LIMIT times.  The counters are module
+ * state; they are not reset by the fallback, so repeated deferrals keep being
+ * reported (and start over only when the module is reloaded).
+ */
+#define PANFROST_DEFER_LIMIT	5
+
+static unsigned int panfrost_opp_defer_count;
+static unsigned int panfrost_bulk_defer_count;
+
+/*
+ * One retry of the power-domain attach/power-on sequence is allowed, but only
+ * when it cannot cost another full ACK wait.  The Mediatek genpd driver polls
+ * the power-on ACK for MTK_POLL_TIMEOUT (1 s on this tree) and only reports
+ * -ETIMEDOUT after that window is spent.  On the Tianma unit the SPM status
+ * registers are identical to their pre-power-on values, i.e. the domain never
+ * began to power, so a retry would just repeat the wait.  A full-window ACK
+ * timeout is therefore always treated as permanent and fails fast; the same
+ * timeout is retried once only if the poll window was short (e.g. the genpd
+ * owner lowers MTK_POLL_TIMEOUT, which makes the retry cheap).
+ */
+#define PANFROST_PM_ACK_MAX_WAIT_MS	900
+
+static const char *panfrost_supply_list(struct panfrost_device *pfdev,
+					char *buf, size_t size)
 {
-	pfdev->rstc = devm_reset_control_array_get_optional_exclusive(pfdev->dev);
-	if (IS_ERR(pfdev->rstc)) {
-		dev_err(pfdev->dev, "get reset failed %ld\n", PTR_ERR(pfdev->rstc));
-		return PTR_ERR(pfdev->rstc);
+	int i;
+	size_t len = 0;
+
+	if (!pfdev->comp->num_supplies || !pfdev->comp->supply_names) {
+		scnprintf(buf, size, "none");
+		return buf;
 	}
 
-	return reset_control_deassert(pfdev->rstc);
+	buf[0] = '\0';
+	for (i = 0; i < pfdev->comp->num_supplies; i++)
+		len += scnprintf(buf + len, size - len, "%s\"%s\"",
+				 i ? ", " : "", pfdev->comp->supply_names[i]);
+
+	return buf;
+}
+
+static void panfrost_note_deferred_supply(struct panfrost_device *pfdev,
+					  const char *caller, int ret,
+					  unsigned int *nr_defer)
+{
+	char supplies[160];
+
+	(*nr_defer)++;
+	dev_info(pfdev->dev,
+		 "panfrost: %s: supply [%s] deferred (error %d, probe %u/%d); platform fallback active, but on MT6797 that rail (MT6351 BUCK_VGPU) is a DIFFERENT rail and cannot feed the MFG power switch\n",
+		 caller, panfrost_supply_list(pfdev, supplies, sizeof(supplies)), ret,
+		 *nr_defer, PANFROST_DEFER_LIMIT);
+
+	if (*nr_defer > PANFROST_DEFER_LIMIT)
+		dev_warn(pfdev->dev,
+			 "panfrost: WARNING: supply [%s] still deferred after %u probes (error %d, caller %s); on MT6797 this means the board has no FAN53555/RT5735 GPU buck driver, so MFG power-on cannot succeed until one appears\n",
+			 panfrost_supply_list(pfdev, supplies, sizeof(supplies)),
+			 *nr_defer, ret, caller);
+}
+
+static int panfrost_reset_init(struct panfrost_device *pfdev)
+{
+	int ret;
+
+	pfdev->rstc = devm_reset_control_array_get_optional_exclusive(pfdev->dev);
+	if (IS_ERR(pfdev->rstc)) {
+		ret = PTR_ERR(pfdev->rstc);
+		dev_err(pfdev->dev, "get reset failed %d\n", ret);
+		PF_STAGE(pfdev, "reset_get", ret);
+		return ret;
+	}
+
+	ret = reset_control_deassert(pfdev->rstc);
+	PF_STAGE(pfdev, "reset_deassert", ret);
+	return ret;
 }
 
 static void panfrost_reset_fini(struct panfrost_device *pfdev)
@@ -103,18 +181,54 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 	for (i = 0; i < pfdev->comp->num_supplies; i++)
 		pfdev->regulators[i].supply = pfdev->comp->supply_names[i];
 
+	dev_info(pfdev->dev, "panfrost: bulk regulator get begin (%d supplies)\n",
+		 pfdev->comp->num_supplies);
 	ret = devm_regulator_bulk_get(pfdev->dev,
 				      pfdev->comp->num_supplies,
 				      pfdev->regulators);
+	PF_STAGE(pfdev, "bulk_regulator_get", ret);
 	if (ret < 0) {
+		if (ret == -EPROBE_DEFER && pfdev->comp->platform_ops)
+			panfrost_note_deferred_supply(pfdev,
+				"regulator_init/bulk_regulator_get",
+				ret,
+				&panfrost_bulk_defer_count);
+		/*
+		 * MT6797 platform_ops owns the rail through its power_early
+		 * sequence (FAN53555 when present, MT6351 BUCK_VGPU otherwise).
+		 * A missing/deferred generic "mali" supply must not wedge
+		 * Panfrost probe in an endless EPROBE_DEFER loop there.
+		 */
+		if ((ret == -EPROBE_DEFER || ret == -ENODEV) &&
+		    pfdev->comp->platform_ops) {
+			dev_warn(pfdev->dev,
+				 "panfrost: generic bulk regulator unavailable (%d), platform rail fallback active\n",
+				 ret);
+			pfdev->regulators = NULL;
+			return 0;
+		}
 		if (ret != -EPROBE_DEFER)
 			dev_err(pfdev->dev, "failed to get regulators: %d\n",
 				ret);
 		return ret;
 	}
+	/*
+	 * Positive counterpart of the deferred-supply log above, and the line
+	 * to look for once the RT5735 buck driver lands: the board's real GPU
+	 * buck provider is present, so the generic supply is used and the
+	 * platform rail fallback (only MT6797 has one) is not.
+	 */
+	if (pfdev->comp->platform_ops) {
+		char supplies[160];
+
+		dev_info(pfdev->dev,
+			 "panfrost: regulator_init/bulk_regulator_get: supply [%s] bound; GPU buck provider present, platform rail fallback not used\n",
+			 panfrost_supply_list(pfdev, supplies, sizeof(supplies)));
+	}
 
 	ret = regulator_bulk_enable(pfdev->comp->num_supplies,
 				    pfdev->regulators);
+	PF_STAGE(pfdev, "bulk_regulator_enable", ret);
 	if (ret < 0) {
 		dev_err(pfdev->dev, "failed to enable regulators: %d\n", ret);
 		return ret;
@@ -139,21 +253,55 @@ static void panfrost_pm_domain_fini(struct panfrost_device *pfdev)
 		if (!pfdev->pm_domain_devs[i])
 			break;
 
-		if (pfdev->pm_domain_links[i])
+		if (pfdev->pm_domain_links[i]) {
 			device_link_del(pfdev->pm_domain_links[i]);
+			pfdev->pm_domain_links[i] = NULL;
+		}
 
 		dev_pm_domain_detach(pfdev->pm_domain_devs[i], true);
+		/* Allow a retry to re-attach from a clean state. */
+		pfdev->pm_domain_devs[i] = NULL;
 	}
 }
 
-static int panfrost_pm_domain_init(struct panfrost_device *pfdev)
+static int panfrost_pm_domain_link_err(struct panfrost_device *pfdev, int i)
+{
+	struct device *domain = pfdev->pm_domain_devs[i];
+	int err = 0;
+
+	/*
+	 * device_link_add() only returns NULL, it carries no errno.  With
+	 * DL_FLAG_RPM_ACTIVE it fails when the supplier cannot be runtime
+	 * resumed, and the runtime PM core records that exact reason in
+	 * power.runtime_error (here: -ETIMEDOUT when the MFG power-on ACK
+	 * never arrives).  Prefer the real reason over inventing "no such
+	 * device"; fall back to -ENOLINK when the link failed for a reason
+	 * that is not the supplier's runtime resume.
+	 */
+#ifdef CONFIG_PM
+	err = domain->power.runtime_error;
+#endif
+
+	return err ?: -ENOLINK;
+}
+
+/*
+ * On failure @fail_ms is set to how long the failing attach/link step took, so
+ * the retry policy can tell a cheap link race from a spent power-on ACK poll.
+ */
+static int panfrost_pm_domain_init_once(struct panfrost_device *pfdev,
+					s64 *fail_ms)
 {
 	int err;
 	int i, num_domains;
 
+	*fail_ms = 0;
+
 	num_domains = of_count_phandle_with_args(pfdev->dev->of_node,
 						 "power-domains",
 						 "#power-domain-cells");
+	dev_info(pfdev->dev, "panfrost: pm_domain count=%d expected=%d\n",
+		 num_domains, pfdev->comp->num_pm_domains);
 
 	/*
 	 * Single domain is handled by the core, and, if only a single power
@@ -174,25 +322,38 @@ static int panfrost_pm_domain_init(struct panfrost_device *pfdev)
 		return -EINVAL;
 
 	for (i = 0; i < num_domains; i++) {
+		ktime_t step = ktime_get();
+
 		pfdev->pm_domain_devs[i] =
 			dev_pm_domain_attach_by_name(pfdev->dev,
 					pfdev->comp->pm_domain_names[i]);
 		if (IS_ERR_OR_NULL(pfdev->pm_domain_devs[i])) {
 			err = PTR_ERR(pfdev->pm_domain_devs[i]) ? : -ENODATA;
 			pfdev->pm_domain_devs[i] = NULL;
+			*fail_ms = ktime_to_ms(ktime_sub(ktime_get(), step));
 			dev_err(pfdev->dev,
 				"failed to get pm-domain %s(%d): %d\n",
 				pfdev->comp->pm_domain_names[i], i, err);
+			PF_STAGE(pfdev, "pm_domain_attach", err);
 			goto err;
 		}
+		dev_info(pfdev->dev, "panfrost: pm_domain[%d] %s attached\n",
+			 i, pfdev->comp->pm_domain_names[i]);
 
 		pfdev->pm_domain_links[i] = device_link_add(pfdev->dev,
 				pfdev->pm_domain_devs[i], DL_FLAG_PM_RUNTIME |
 				DL_FLAG_STATELESS | DL_FLAG_RPM_ACTIVE);
 		if (!pfdev->pm_domain_links[i]) {
-			dev_err(pfdev->pm_domain_devs[i],
-				"adding device link failed!\n");
-			err = -ENODEV;
+			err = panfrost_pm_domain_link_err(pfdev, i);
+			*fail_ms = ktime_to_ms(ktime_sub(ktime_get(), step));
+			dev_err(pfdev->dev,
+				"panfrost: device link for power-domain \"%s\" (index %d, supplier %s) failed: %d%s\n",
+				pfdev->comp->pm_domain_names[i], i,
+				dev_name(pfdev->pm_domain_devs[i]), err,
+				err == -ENOLINK ?
+				" (device_link_add returned NULL)" :
+				" (supplier runtime resume failed)");
+			PF_STAGE(pfdev, "pm_domain_link", err);
 			goto err;
 		}
 	}
@@ -202,6 +363,104 @@ static int panfrost_pm_domain_init(struct panfrost_device *pfdev)
 err:
 	panfrost_pm_domain_fini(pfdev);
 	return err;
+}
+
+/*
+ * Decide whether one retry of the attach/power sequence is justified.
+ *
+ * Permanent failures (bad DT description, missing node) are never retried;
+ * -EPROBE_DEFER belongs to the driver core.  -ETIMEDOUT is the genpd ACK poll
+ * expiring: it is only reported after the supplier's whole poll window, so a
+ * 1 s timeout means the domain made no progress (the Tianma case) and is
+ * treated as permanent; a short window (genpd timeout lowered) is retried once.
+ * Failures that never spent the ACK window (-ENOLINK from a dependency race,
+ * transient clock/bus errors) are plausibly transient and get one retry.
+ */
+static bool panfrost_pm_domain_should_retry(int err, s64 elapsed_ms,
+					    const char **reason)
+{
+	switch (err) {
+	case -ENODEV:
+	case -ENODATA:
+	case -EINVAL:
+		*reason = "permanent DT/attach error";
+		return false;
+	case -ETIMEDOUT:
+		if (elapsed_ms < PANFROST_PM_ACK_MAX_WAIT_MS) {
+			*reason = "power-on ACK wait was short, rail may still be settling";
+			return true;
+		}
+		*reason = "power-on ACK never arrived within the full poll window, so no progress was reported and a retry would only repeat the same wait";
+		return false;
+	case -EIO:
+	case -EAGAIN:
+	case -EBUSY:
+		/*
+		 * Also only when cheap: a long failing step means a supplier
+		 * poll already expired, so the failure is in the same class as
+		 * a full-window ACK timeout and must fail fast.
+		 */
+		if (elapsed_ms >= PANFROST_PM_ACK_MAX_WAIT_MS) {
+			*reason = "transient-looking error but the failing step already spent the ACK poll window";
+			return false;
+		}
+		*reason = "transient clock/bus error";
+		return true;
+	case -ENOLINK:
+		/*
+		 * A link failure without a supplier runtime error means the link
+		 * graph rejected the dependency; that can clear once the
+		 * supplier finishes probing, so it is worth one retry.
+		 */
+		if (elapsed_ms < 50) {
+			*reason = "device-link dependency race, supplier never entered its resume path";
+			return true;
+		}
+		*reason = "device link failed after the supplier spent time in its resume path";
+		return false;
+	default:
+		*reason = "unrecognised error, treated as permanent";
+		return false;
+	}
+}
+
+static int panfrost_pm_domain_init(struct panfrost_device *pfdev)
+{
+	const char *reason = "not retryable";
+	s64 fail_ms;
+	int err, ret;
+
+	err = panfrost_pm_domain_init_once(pfdev, &fail_ms);
+	if (!err)
+		return 0;
+
+	/* A deferred provider is not a failure: the driver core will re-probe. */
+	if (err == -EPROBE_DEFER)
+		return err;
+
+	if (!panfrost_pm_domain_should_retry(err, fail_ms, &reason)) {
+		dev_warn(pfdev->dev,
+			 "panfrost: power-domain attach/power failed (%d), failing step took %lld ms, not retrying: %s\n",
+			 err, fail_ms, reason);
+		return err;
+	}
+
+	dev_warn(pfdev->dev,
+		 "panfrost: power-domain attach/power failed (%d), failing step took %lld ms, retrying once: %s\n",
+		 err, fail_ms, reason);
+	msleep(20);
+
+	ret = panfrost_pm_domain_init_once(pfdev, &fail_ms);
+	if (!ret) {
+		dev_info(pfdev->dev,
+			 "panfrost: power-domain attach/power succeeded on retry\n");
+		return 0;
+	}
+
+	dev_err(pfdev->dev,
+		"panfrost: power-domain attach/power retry failed (%d), giving up\n",
+		ret);
+	return ret;
 }
 
 int panfrost_device_init(struct panfrost_device *pfdev)
@@ -216,42 +475,63 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 
 	if (pfdev->comp->platform_ops) {
 		err = pfdev->comp->platform_ops->power_early(pfdev);
+		PF_STAGE(pfdev, "power_early", err);
 		if (err)
 			return err;
 	}
 
 	err = panfrost_clk_init(pfdev);
+	PF_STAGE(pfdev, "clk_init", err);
 	if (err) {
 		dev_err(pfdev->dev, "clk init failed %d\n", err);
 		return err;
 	}
 
 	err = panfrost_devfreq_init(pfdev);
+	PF_STAGE(pfdev, "devfreq_init", err);
+	if (err == -EPROBE_DEFER && pfdev->comp->platform_ops) {
+		panfrost_note_deferred_supply(pfdev, "devfreq_init", err,
+					      &panfrost_opp_defer_count);
+		/*
+		 * A missing or late OPP regulator must not defer the whole GPU
+		 * on MT6797: platform_ops already programmed the MT6351 rail in
+		 * power_early().  Continue without devfreq/OPP for this probe.
+		 */
+		dev_warn(pfdev->dev,
+			 "panfrost: devfreq OPP regulator deferred, platform rail fallback active\n");
+		err = 0;
+	}
 	if (err) {
 		if (err != -EPROBE_DEFER)
 			dev_err(pfdev->dev, "devfreq init failed %d\n", err);
 		goto out_clk;
 	}
+	dev_info(pfdev->dev, "panfrost: opp_of_table_added=%d\n",
+		 pfdev->pfdevfreq.opp_of_table_added);
 
 	/* OPP will handle regulators */
 	if (!pfdev->pfdevfreq.opp_of_table_added) {
 		err = panfrost_regulator_init(pfdev);
+		PF_STAGE(pfdev, "regulator_init", err);
 		if (err)
 			goto out_devfreq;
 	}
 
 	err = panfrost_reset_init(pfdev);
+	PF_STAGE(pfdev, "reset_init", err);
 	if (err) {
 		dev_err(pfdev->dev, "reset init failed %d\n", err);
 		goto out_regulator;
 	}
 
 	err = panfrost_pm_domain_init(pfdev);
+	PF_STAGE(pfdev, "pm_domain_init", err);
 	if (err)
 		goto out_reset;
 
 	if (pfdev->comp->platform_ops) {
 		err = pfdev->comp->platform_ops->power_late(pfdev);
+		PF_STAGE(pfdev, "power_late", err);
 		if (err)
 			goto out_pm_domain;
 	}
@@ -259,22 +539,28 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 	pfdev->iomem = devm_platform_ioremap_resource(pfdev->pdev, 0);
 	if (IS_ERR(pfdev->iomem)) {
 		err = PTR_ERR(pfdev->iomem);
+		PF_STAGE(pfdev, "ioremap", err);
 		goto out_pm_domain;
 	}
+	dev_info(pfdev->dev, "panfrost: ioremap ok\n");
 
 	err = panfrost_gpu_init(pfdev);
+	PF_STAGE(pfdev, "gpu_init", err);
 	if (err)
 		goto out_pm_domain;
 
 	err = panfrost_mmu_init(pfdev);
+	PF_STAGE(pfdev, "mmu_init", err);
 	if (err)
 		goto out_gpu;
 
 	err = panfrost_job_init(pfdev);
+	PF_STAGE(pfdev, "job_init", err);
 	if (err)
 		goto out_mmu;
 
 	err = panfrost_perfcnt_init(pfdev);
+	PF_STAGE(pfdev, "perfcnt_init", err);
 	if (err)
 		goto out_job;
 

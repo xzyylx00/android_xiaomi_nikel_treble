@@ -1092,8 +1092,21 @@
 				status = "okay";
 			};
 
-			rt5735@1c {
+			/*
+			 * The GPU rail has two board populations:
+			 *   - FAN53555 at 0x60 (BOE units; the common one)
+			 *   - RT5735   at 0x1c (units without the FAN53555)
+			 * Both are on this bus.  Exactly one is populated;
+			 * the other simply does not ACK and its driver does
+			 * not bind.  Keep vgpu_buck as "mali-supply" and add
+			 * the RT5735 as the alternate so the GPU platform
+			 * code can fall back instead of deferring forever.
+			 */
+			rt5735_buck: rt5735@1c {
 				compatible = "rt,rt5735-regulator";
+				regulator-name = "vgpu-alt";
+				regulator-min-microvolt = <600000>;
+				regulator-max-microvolt = <1393750>;
 				rt,tpwth = <0x02>;
 				rt,dvs_down = <0x01>;
 				rt,rearm;
@@ -4692,7 +4705,18 @@
 					<&gpu_power 0x09>, <&gpu_power 0x0a>;
 			power-domain-names = "core0", "core1", "core2", "core3";
 			resets = <&toprgu 0x02>;
+			/*
+			 * The GPU rail has two board populations and the same
+			 * DTB must boot both:
+			 *   mali-supply     FAN53555 @0x60  (BOE units)
+			 *   mali-alt-supply RT5735   @0x1c  (Tianma units)
+			 * Only one chip is populated.  The platform ops try
+			 * "mali" first and fall back to "mali-alt", so a BOE
+			 * unit resolves exactly as before and a unit without
+			 * the FAN53555 no longer defers forever.
+			 */
 			mali-supply = <&vgpu_buck>;
+			mali-alt-supply = <&rt5735_buck>;
 			mediatek,infracfg = <&infracfg>;
 			mediatek,mfgsys = <&g3d_config>;
 			status = "okay";

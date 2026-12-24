@@ -20,7 +20,7 @@ BUILD=${NIKEL_VIBRATOR_BUILD:-"$ROOT/build-gpu/vibrator"}
 BUNDLE="$BUILD/bundle"
 ADB=${ADB:-adb}
 SERIAL=${SERIAL:-}
-LOG_DIR=${LOG_DIR:-"$ROOT/handoff/gpu/2026-12-03/vibrator/runtime"}
+LOG_DIR=${LOG_DIR:-/tmp/vibrator-runtime}
 
 adb_cmd() {
     if [ -n "$SERIAL" ]; then

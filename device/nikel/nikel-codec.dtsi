@@ -1,0 +1,102 @@
+/*
+ * MT6797 codec nodes for the p21 live DT.
+ *
+ * The live DT is the p21 mini-kexec DT (v3-pd base: the stock hybrid DT +
+ * camera nodes + boot-safe audio nodes).  The full 6.6 kernel is started
+ * with kexec_file_load(), which reuses this DT, so every codec node the
+ * kernel drivers need must be added here and flashed in p21.
+ *
+ * These nodes are additive only:
+ *   - vdecsys/vencsys/mmsys get the mainline CCF compatibles, so
+ *     clk-mt6797-vdec / -venc / -mm register their gates;
+ *   - nikel,vcodec is the clock consumer for the vcodec module.
+ *
+ * Deliberately NOT added here:
+ *   - no "infracfg" on gpu_scpsys, so the legacy mtk-scpsys driver
+ *     cannot bind.  That driver powers every MT6797 domain on at probe
+ *     and the genpd core would then power the unused MM domain
+ *     (display!) off at late_init.  Codec MTCMOS power is handled by
+ *     the mainline mtk-pm-domains provider and must never take MM down.
+ *
+ * VDEC/VENC power: the stock DT already has gpu_power
+ * (mediatek,mt6797-power-controller) with domain 4 (AUDIO) and 5
+ * (MFG_ASYNC).  Domains 0/1 are added here and nikel,vcodec lists both
+ * in power-domains, so pm_runtime_get_sync() in the vcodec driver raises
+ * VDEC and VENC MTCMOS through genpd.  MM (domain 3) is not modelled:
+ * the display stack keeps it on and genpd must not power it off.
+ *
+ * VDEC/VENC IRQ: the stock DT says IRQ_TYPE_LEVEL_LOW (8) and relies on
+ * MediaTek's GIC polarity registers (0x10220620/0x10220690) to invert
+ * the line.  That support lives in the vendor GIC driver only; mainline
+ * gic_set_type() rejects LEVEL_LOW for SPIs, so of_irq_get() failed and
+ * request_irq() returned -EINVAL.  The generic MTK sysirq driver
+ * ("mediatek,mt6577-sysirq") does exactly this inversion: it sets the
+ * per-line polarity bit and passes LEVEL_HIGH to the GIC.  Route both
+ * IRQs through &nikelsysirq and keep the stock LEVEL_LOW type.
+ *
+ * Clock cell values are the mainline dt-bindings values:
+ *   CLK_MM_SMI_COMMON=1, CLK_VDEC_CKEN=3, CLK_VDEC_LARB1_CKEN=4,
+ *   CLK_VENC_0=1, CLK_VENC_1=2.
+ */
+
+&{/soc/vdec_gcon@16000000} {
+	compatible = "mediatek,mt6797-vdecsys",
+		     "mediatek,mt6797-vdec_gcon", "syscon";
+};
+
+&{/soc/venc_gcon@17000000} {
+	compatible = "mediatek,mt6797-vencsys",
+		     "mediatek,mt6797-venc_gcon", "syscon";
+};
+
+&{/soc/mmsys_config@14000000} {
+	compatible = "mediatek,mt6797-mmsys", "mediatek,mmsys_config";
+};
+
+/*
+ * Active-low level IRQs: the sysirq provider programs the MediaTek
+ * polarity registers and hands LEVEL_HIGH to the GIC.
+ */
+&{/soc/vdec@16020000} {
+	interrupt-parent = <&nikelsysirq>;
+	interrupts = <0x00 0xf0 0x08>;
+};
+
+&{/soc/venc@17002000} {
+	interrupt-parent = <&nikelsysirq>;
+	interrupts = <0x00 0xeb 0x08>;
+};
+
+/*
+ * VDEC=0, VENC=1 (include/dt-bindings/power/mt6797-power.h).  The
+ * mtk-pm-domains data is already in the p26 kernel; these children make
+ * the domains available to genpd.
+ */
+&gpu_power {
+	power-domain@0 {
+		reg = <0x0>;
+		#power-domain-cells = <0x0>;
+	};
+
+	power-domain@1 {
+		reg = <0x1>;
+		#power-domain-cells = <0x0>;
+	};
+};
+
+&{/soc} {
+	vcodec {
+		compatible = "nikel,vcodec";
+		clocks = <&{/soc/mmsys_config@14000000} 1>,
+			 <&{/soc/vdec_gcon@16000000} 3>,
+			 <&{/soc/vdec_gcon@16000000} 4>,
+			 <&{/soc/venc_gcon@17000000} 1>,
+			 <&{/soc/venc_gcon@17000000} 2>;
+		clock-names = "MT_CG_DISP0_SMI_COMMON",
+			      "MT_CG_VDEC0_VDEC",
+			      "MT_CG_VDEC1_LARB",
+			      "MT_CG_VENC_LARB",
+			      "MT_CG_VENC_VENC";
+		power-domains = <&gpu_power 0>, <&gpu_power 1>;
+	};
+};

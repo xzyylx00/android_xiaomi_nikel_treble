@@ -1,0 +1,14 @@
+/*
+ * p21 live DT for the codec stage.
+ *
+ * This is the exact v3-pd DT that boots today
+ * (port/camera/kexec/dtb/camera-live-connectivity-v3.dts,
+ *  sha256 00474bf39a735449679563df20c8ad78f4eb8e8aecaadc9ba7fdf273638b7b69)
+ * plus nikel-codec.dtsi.  Build with build-live-codec-dtb.sh so the
+ * cpp include paths and the serial/ATAG cleanup match the v3 build.
+ */
+
+#include "../../port/power/live-hybrid-mmc-connectivity-mt6351.dts"
+#include "../../port/camera/kexec/dtb/camera-nodes.dtsi"
+#include "audio-mt6797-v3.dtsi"
+#include "nikel-codec.dtsi"

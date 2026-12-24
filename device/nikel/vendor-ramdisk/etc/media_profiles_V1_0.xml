@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MediaProfiles for nikel (MT6797 + software Codec2 encoders).
+     The GSI ships no media_profiles XML at all, so MediaProfiles falls back to
+     createDefaultInstance(), whose only caps are H263/M4V 176x144..352x288.
+     StagefrightRecorder then clips every camera1 recording to 352x288 and
+     CameraSource rejects it -> MediaRecorder start fails NO_INIT (-19).
+     VideoEncoderCap values below match the real c2.android.* encoder limits
+     reported by dumpsys media.player (see 4.1.1).
+
+     CRITICAL: every CamcorderProfile below is h264 on purpose. The recorder
+     derives its default encoder from the LOW profile, and LOW is the profile
+     with the SMALLEST resolution. An h263/h264 mix would make H.263 the
+     default again and silently re-introduce the 352x288 clip. Do not add an
+     h263 or small 'cif' profile here. -->
+<MediaSettings>
+    <!-- Camera 0 (rear, s5k3l8, native 2104x1560 / records 1920x1080) -->
+    <CamcorderProfiles cameraId="0">
+        <EncoderProfile quality="1080p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="10000000" width="1920" height="1080" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="720p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="8000000" width="1280" height="720" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="4000000" width="720" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+    </CamcorderProfiles>
+
+    <!-- Camera 1 (front) — also h264-only, for the same LOW-profile reason -->
+    <CamcorderProfiles cameraId="1">
+        <EncoderProfile quality="720p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="8000000" width="1280" height="720" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="4000000" width="720" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+    </CamcorderProfiles>
+
+    <EncoderOutputFileFormat name="mp4" />
+
+    <!-- Real limits of the software Codec2 encoders on this device, taken from
+         `dumpsys media.player` (see 4.1.1). clipVideoFrameWidth/Height(),
+         clipVideoBitRate(), clipVideoFrameRate() read exactly these.
+         h264 MUST allow 1920x1080 or the original bug returns. -->
+    <VideoEncoderCap name="h264" enabled="true"
+        minBitRate="64000" maxBitRate="12000000"
+        minFrameWidth="176" maxFrameWidth="1920"
+        minFrameHeight="144" maxFrameHeight="1080"
+        minFrameRate="15" maxFrameRate="30" />
+    <!-- c2.android.h263.encoder: 176x144 only, 1-128000 bps -->
+    <VideoEncoderCap name="h263" enabled="true"
+        minBitRate="64000" maxBitRate="128000"
+        minFrameWidth="176" maxFrameWidth="176"
+        minFrameHeight="144" maxFrameHeight="144"
+        minFrameRate="15" maxFrameRate="30" />
+    <!-- c2.android.mpeg4.encoder: 16x16-176x144, 1-64000 bps -->
+    <VideoEncoderCap name="m4v" enabled="true"
+        minBitRate="64000" maxBitRate="64000"
+        minFrameWidth="176" maxFrameWidth="176"
+        minFrameHeight="144" maxFrameHeight="144"
+        minFrameRate="15" maxFrameRate="30" />
+    <!-- c2.android.hevc.encoder on this build: 2x2-512x512, 1-10000000 bps.
+         Advertised honestly; it cannot do 1080p, so OpenCamera's H.264
+         default is the only large-size option. -->
+    <VideoEncoderCap name="hevc" enabled="true"
+        minBitRate="64000" maxBitRate="10000000"
+        minFrameWidth="2" maxFrameWidth="512"
+        minFrameHeight="2" maxFrameHeight="512"
+        minFrameRate="15" maxFrameRate="30" />
+
+    <!-- The audio policy "primary input" mixPort is PCM_16BIT / 48000 /
+         AUDIO_CHANNEL_IN_MONO; AudioFlinger resamples other rates, which is
+         how Aperture records 44100. Keep aac permissive. -->
+    <AudioEncoderCap name="aac" enabled="true"
+        minBitRate="8000" maxBitRate="320000"
+        minSampleRate="8000" maxSampleRate="48000"
+        minChannels="1" maxChannels="2" />
+    <AudioEncoderCap name="amrnb" enabled="true"
+        minBitRate="4750" maxBitRate="12200"
+        minSampleRate="8000" maxSampleRate="8000"
+        minChannels="1" maxChannels="1" />
+
+    <VideoDecoderCap name="wmv" enabled="false" />
+    <AudioDecoderCap name="wma" enabled="false" />
+</MediaSettings>

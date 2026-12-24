@@ -761,6 +761,14 @@ status_t ExternalCameraDevice::initOutputCharsKeys(
         return ret;
     }
 
+    // nikel: required for the camera1 (API1) compatibility shim, see below.
+    ret = initRecommendedStreamConfigurations(metadata);
+    if (ret != OK) {
+        ALOGE("%s: Unable to initialize recommended stream configurations: %s", __FUNCTION__,
+              statusToString(ret).c_str());
+        return ret;
+    }
+
     SupportedV4L2Format maximumFormat{.width = 0, .height = 0};
     for (const auto& supportedFormat : mSupportedFormats) {
         if (supportedFormat.width >= maximumFormat.width &&
@@ -877,6 +885,114 @@ status_t ExternalCameraDevice::calculateMinFps(
 
     UPDATE(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, &maxFrameDuration, 1);
 
+    return OK;
+}
+
+/*
+ * nikel: older camera1 (API1) apps such as net.sourceforge.opencamera fail to
+ * open the camera while full Camera2 apps (Aperture/CameraX) work.  The failure
+ * is entirely inside the cameraserver's camera1 shim, not in this HAL:
+ *
+ *   E Camera2-Parameters: generated preview size list is empty!!
+ *   E Camera2Client: initializeImpl: Camera 0: unable to build defaults:
+ *                     Invalid argument (-22)
+ *   E CameraService: connectHelper: Could not initialize client from HAL.
+ *   ...  Failed to initialize camera "0": No such device (-19)
+ *
+ * Parameters::initialize() (AOSP .../api1/client2/Parameters.cpp) derives the
+ * video-size bound from MediaProfiles, i.e. from the *encoder* capabilities:
+ *
+ *   VIDEO_SIZE_LOWER_BOUND = { minEncoderWidth,  minEncoderHeight  }
+ *   videoSizeUpperBound    = { maxEncoderWidth,  maxEncoderHeight  }
+ *   ...unless supportsPreferredConfigs is true, in which case it uses
+ *   ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS instead.
+ *
+ * This GSI has no /{vendor,system}/etc/media_profiles_V1_0.xml, so
+ * MediaProfiles falls back to createDefaultInstance(), whose only video encoder
+ * caps are H263 and MPEG4_SP at 176x144..352x288 (MediaProfiles.cpp
+ * createDefaultH263/M4vVideoEncoderCap).  getFilteredSizes() therefore only
+ * accepts sizes between 25344 and 101376 pixels, and every size this sensor
+ * exposes (640x480 = 307200 px and up) is rejected.  The list is empty,
+ * getFilteredSizes() returns BAD_VALUE, Parameters::initialize() propagates it,
+ * and Camera2Client::initializeImpl() turns it into NO_INIT:
+ *
+ *   AOSP/system/core/libutils/include/utils/Errors.h: NO_INIT = -ENODEV
+ *
+ * which is exactly the -19/ENODEV the app reports.  Camera2 never calls this
+ * shim, which is why Aperture is unaffected.
+ *
+ * Publishing the recommended-stream-configuration tag makes
+ * fastInfo.supportsPreferredConfigs true, so the shim bounds preview, video and
+ * JPEG sizes with real sensor-capture configurations rather than with the
+ * (bogus) default encoder caps.  Each entry is the documented 5-int32 tuple
+ *
+ *   (width, height, format, output/input, usecase bit field)
+ *
+ * NOTE the field order: width/height come FIRST and format third.  This is what
+ * Parameters::getPreferredStreamConfigurations() parses
+ * (STREAM_WIDTH_OFFSET=0, STREAM_HEIGHT_OFFSET=1, STREAM_FORMAT_OFFSET=2), and
+ * it matches the NdkCameraMetadataTags.h documentation even though the struct
+ * used afterwards lists format first.  The usecase bit field lets one capture
+ * configuration serve several usecases at once.
+ */
+status_t ExternalCameraDevice::initRecommendedStreamConfigurations(
+        ::android::hardware::camera::common::V1_0::helper::CameraMetadata* metadata) {
+    // Only processed (IMPLEMENTATION_DEFINED) and JPEG/BLOB streams are
+    // recommended here.  Depth is deliberately not advertised (devCfg may
+    // expose it, but nothing in this port has ever exercised it).
+    constexpr int32_t kPreview = ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS_PREVIEW;
+    constexpr int32_t kRecord = ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS_RECORD;
+    constexpr int32_t kSnapshot = ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS_SNAPSHOT;
+    constexpr int32_t kVideoSnapshot =
+            ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS_VIDEO_SNAPSHOT;
+
+    // Everything this device can do with a processed stream.  A size that the
+    // sensor captures natively can be previewed, recorded and used as the video
+    // snapshot size.
+    const int32_t processedUsecases = (1 << kPreview) | (1 << kRecord) | (1 << kVideoSnapshot);
+
+    std::vector<int32_t> recommended;
+    for (const auto& supportedFormat : mSupportedFormats) {
+        // Recommended stream configurations are 30fps or better, matching the
+        // MAX_DEFAULT_FPS / MAX_PREVIEW_RECORD_DURATION_NS filter the shim
+        // applies on top of the published sizes.
+        bool canDo30 = false;
+        for (const auto& fr : supportedFormat.frameRates) {
+            if (static_cast<int32_t>(fr.getFramesPerSecond()) >= 30) {
+                canDo30 = true;
+                break;
+            }
+        }
+        if (!canDo30) {
+            continue;
+        }
+
+        // (width, height, format, isInput, usecase bitmap) for processed streams
+        recommended.push_back(supportedFormat.width);
+        recommended.push_back(supportedFormat.height);
+        recommended.push_back(HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED);
+        recommended.push_back(ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT);
+        recommended.push_back(processedUsecases);
+
+        // The same native sizes are the still-capture candidates (JPEG/BLOB).
+        recommended.push_back(supportedFormat.width);
+        recommended.push_back(supportedFormat.height);
+        recommended.push_back(HAL_PIXEL_FORMAT_BLOB);
+        recommended.push_back(ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT);
+        recommended.push_back(1 << kSnapshot);
+    }
+
+    if (recommended.empty()) {
+        ALOGE("%s: no 30fps format to recommend; camera1 clients will not open", __FUNCTION__);
+        return UNKNOWN_ERROR;
+    }
+
+    UPDATE(ANDROID_SCALER_AVAILABLE_RECOMMENDED_STREAM_CONFIGURATIONS, recommended.data(),
+           recommended.size());
+    // Grep-able on device: confirms the camera1 (API1) shim will use these sizes
+    // instead of the MediaProfiles encoder caps.
+    ALOGI("%s: published %zu recommended stream configuration entries for camera %s",
+          __FUNCTION__, recommended.size() / 5, mCameraId.c_str());
     return OK;
 }
 

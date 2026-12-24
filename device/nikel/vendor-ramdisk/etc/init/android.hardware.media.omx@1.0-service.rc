@@ -1,0 +1,9 @@
+service vendor.media.omx /vendor/bin/hw/android.hardware.media.omx@1.0-service
+    class main
+    user mediacodec
+    group camera drmrpc mediadrm
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
+    # The Android 6 vendor blobs need a few symbols that Android 15 removed
+    # or only exports as LIBC_PRIVATE (see vendor/lib/libmtkomx_shim.so).
+    env LD_PRELOAD /vendor/lib/libmtkomx_shim.so
