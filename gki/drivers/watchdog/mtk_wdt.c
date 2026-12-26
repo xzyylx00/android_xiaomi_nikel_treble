@@ -412,7 +412,11 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	watchdog_init_timeout(&mtk_wdt->wdt_dev, timeout, dev);
 	watchdog_set_nowayout(&mtk_wdt->wdt_dev, nowayout);
-	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 128);
+	/* PSCI SYSTEM_RESET does not reset this MT6797 unit (priority 129 in
+	 * drivers/firmware/psci/psci.c).  Use the TOPRGU watchdog SWRST path
+	 * for reboot, which is proven to reset the SoC.  Priority 255
+	 * preempts the broken PSCI restart handler. */
+	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 255);
 
 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
 

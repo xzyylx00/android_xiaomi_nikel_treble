@@ -1,22 +1,23 @@
 #!/bin/sh
-# Build the p21 live DT used by the codec stage.  Host-only.
+# Build the p21 live DT.  Host-only.
 #
-# Base: the proven v3-pd DT (stock hybrid DT + camera nodes + boot-safe
-# audio nodes).  Deltas: nikel-codec.dtsi only.
+# Source: device/nikel/dts/nikel-live.dts
+#   = tracked device/nikel/live-hybrid-mmc-connectivity-mt6351.dts
+#     + camera-nodes.dtsi + audio-mt6797-v3.dtsi + nikel-codec.dtsi
 #
-# Output: device/nikel/live-codec.dtb
+# Output: device/nikel/dtb/nikel-live.dtb
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-DTS="$ROOT/device/nikel/live-codec.dts"
-OUT="$ROOT/device/nikel/live-codec.dtb"
-PRE="$ROOT/device/nikel/live-codec.pre.dts"
+DTS="$ROOT/device/nikel/dts/nikel-live.dts"
+OUT="$ROOT/device/nikel/dtb/nikel-live.dtb"
+PRE="$ROOT/device/nikel/dtb/nikel-live.pre.dts"
 
-[ -f "$ROOT/port/power/live-hybrid-mmc-connectivity-mt6351.dts" ] || {
-	echo "missing live connectivity DTS source" >&2
+[ -f "$ROOT/device/nikel/live-hybrid-mmc-connectivity-mt6351.dts" ] || {
+	echo "missing connectivity DTS base source" >&2
 	exit 1
 }
-[ -f "$ROOT/port/camera/kexec/dtb/camera-nodes.dtsi" ] || {
+[ -f "$ROOT/device/nikel/camera-nodes.dtsi" ] || {
 	echo "missing camera-nodes.dtsi" >&2
 	exit 1
 }
@@ -24,8 +25,15 @@ PRE="$ROOT/device/nikel/live-codec.pre.dts"
 	echo "missing audio-mt6797-v3.dtsi" >&2
 	exit 1
 }
+[ -f "$ROOT/device/nikel/nikel-codec.dtsi" ] || {
+	echo "missing nikel-codec.dtsi" >&2
+	exit 1
+}
+
+mkdir -p "$ROOT/device/nikel/dtb"
 
 CPP="cpp -nostdinc \
+	-I $ROOT/device/nikel \
 	-I $ROOT/port/power/linux-mt6351/include \
 	-I $ROOT/port/power/linux-mt6351/arch/arm64/boot/dts \
 	-I $ROOT/port/camera \

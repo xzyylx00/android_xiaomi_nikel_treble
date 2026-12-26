@@ -182,7 +182,11 @@ struct TinyalsaSource : public DevicePortSource {
             } else {
                 const size_t sz = doRead(produceChunk.data, readBuf.size());
                 if (sz > 0) {
-                    LOG_ALWAYS_FATAL_IF(mRingBuffer.produce(readBuf.size()) < sz);
+                    // nikel: pcm_readi can return a short read.  produce(size)
+                    // only advances the cursor, so passing readBuf.size() here
+                    // publishes stale ring-buffer bytes beyond what was read and
+                    // desyncs the capture position.  Publish exactly sz.
+                    LOG_ALWAYS_FATAL_IF(mRingBuffer.produce(sz) < sz);
                 }
             }
         }

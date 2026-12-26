@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$REC/.." && pwd)
 CLANG="$HOME/toolchain/clang-prebuilt/clang-r510928/bin/clang"
 
 "$HERE/build-skyward.sh"
+"$HERE/build-busybox.sh"
 "$HERE/build-recovery-kernel.sh"
 
 # Bring-up helper: display RDMA0 programming and touch power/reset.
@@ -32,7 +33,7 @@ COMMON=(
 
 "$PACKER" legacy "${COMMON[@]}" \
   --kernel "$REC/build/kernel/arch/arm64/boot/Image.gz" \
-  --dtb "$REC/assets/live-hybrid-mmc.dtb" \
+  --dtb "$REC/assets/nikel-recovery.dtb" \
   --out "$REC/out/skyward-nikel-6.6.img"
 "$PACKER" legacy "${COMMON[@]}" --out "$REC/out/skyward-nikel-3.18-test.img"
 

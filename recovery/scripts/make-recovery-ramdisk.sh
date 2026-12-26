@@ -11,6 +11,11 @@ OUT=${3:-$REC/out/ramdisk-nikel.cpio.gz}
 TWRP_IMAGE=${TWRP_IMAGE:-$ROOT/backup/recovery-current-p1.img}
 WORK="$REC/work/ramdisk-root"
 TMP="$REC/work/twrp-extract"
+BUSYBOX="$REC/out/busybox-1.38.0"
+BUSYBOX_APPLETS="$BUSYBOX.applets"
+if [ ! -x "$BUSYBOX" ] || [ ! -f "$BUSYBOX_APPLETS" ]; then
+  "$HERE/build-busybox.sh"
+fi
 rm -rf "$WORK" "$TMP"
 mkdir -p "$WORK" "$TMP"
 
@@ -37,11 +42,24 @@ for f in sepolicy file_contexts property_contexts service_contexts seapp_context
 done
 mkdir -p "$WORK/etc" "$WORK/sbin"
 cp -a "$TMP/root/etc/mke2fs.conf" "$WORK/etc/mke2fs.conf"
-cp -a "$TMP/root/sbin/busybox" "$WORK/sbin/busybox"
-# Keep the busybox applet links, not TWRP's extractor blobs.
+# BusyBox 1.38.0 replaces TWRP's 1.22.1 and its applet links; links TWRP
+# made to its own toolbox (getprop, start, ...) and unpigz are kept as they
+# were, while busybox applets come from the current build.
+install -m 0755 "$BUSYBOX" "$WORK/sbin/busybox"
 for l in "$TMP/root/sbin/"*; do
-  [ -L "$l" ] && cp -a "$l" "$WORK/sbin/"
+  [ -L "$l" ] || continue
+  name=$(basename "$l")
+  target=$(readlink "$l")
+  # Every busybox applet link is made afresh below from the 1.38.0 build;
+  # only TWRP's links to its own toolbox (getprop, start, ...) and unpigz
+  # carry over.
+  case "$target" in busybox|/sbin/busybox) continue ;; esac
+  if grep -Fqx -- "$name" "$BUSYBOX_APPLETS"; then continue; fi
+  cp -a "$l" "$WORK/sbin/"
 done
+while IFS= read -r applet; do
+  ln -sf busybox "$WORK/sbin/$applet"
+done < "$BUSYBOX_APPLETS"
 xz -dc "$TMP/root/sbin/sbin.t" | tar -x -C "$WORK/sbin" adbd
 ln -sf ../init "$WORK/sbin/ueventd"
 install -m 0755 "$REC/out/nikel-bringup" "$WORK/sbin/nikel-bringup"
@@ -60,14 +78,17 @@ install -m 0644 "$REC/assets/fstab.nikel" "$WORK/vendor/etc/fstab.nikel"
 install -m 0644 "$REC/init/init.rc" "$WORK/init.rc"
 install -m 0644 "$REC/init/init.recovery.usb.rc" "$WORK/init.recovery.usb.rc"
 
-# Commands Skyward and its install scripts expect at /system/bin.
+# Commands Skyward and its install scripts expect at /system/bin.  The
+# commands Skyward itself answers (7za, avbctl, resetprop, unzip, zstd) keep
+# pointing at it; every other busybox applet is linked there as well.
 for name in recovery; do :; done
 for cmd in 7za avbctl resetprop unzip zstd; do ln -sf recovery "$WORK/system/bin/$cmd"; done
-for cmd in sh ash mount umount mke2fs losetup dd mkdir rm chmod chown ln sync cat grep \
-           sleep mknod touch find df stat readlink date cp mv id basename dirname printf \
-           echo test '[' true false kill ps insmod rmmod modprobe; do
-  ln -sf /sbin/busybox "$WORK/system/bin/$cmd"
-done
+while IFS= read -r applet; do
+  case "$applet" in
+    7za|avbctl|resetprop|unzip|zstd) continue ;;
+  esac
+  ln -sf /sbin/busybox "$WORK/system/bin/$applet"
+done < "$BUSYBOX_APPLETS"
 
 # Optional recovery kernel modules (touch, keys, charger, ...).
 if compgen -G "$REC/out/modules/*.ko" >/dev/null; then

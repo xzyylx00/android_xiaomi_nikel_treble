@@ -584,6 +584,8 @@ static int panfrost_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&pfdev->shrinker_list);
 
 	err = panfrost_device_init(pfdev);
+	dev_info(&pdev->dev, "panfrost: device_init ret=%d%s\n", err,
+		 err == -EPROBE_DEFER ? " (EPROBE_DEFER)" : "");
 	if (err) {
 		if (err != -EPROBE_DEFER)
 			dev_err(&pdev->dev, "Fatal error during GPU init\n");
@@ -603,6 +605,7 @@ static int panfrost_probe(struct platform_device *pdev)
 	 * sysfs
 	 */
 	err = drm_dev_register(ddev, 0);
+	dev_info(&pdev->dev, "panfrost: drm_dev_register ret=%d\n", err);
 	if (err < 0)
 		goto err_out1;
 

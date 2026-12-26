@@ -1,0 +1,20 @@
+/*
+ * nikel live device tree (p21 first stage).
+ *
+ * This is the DT baked into the p21 boot image.  It is the proven v3-pd
+ * base (stock hybrid DT + camera nodes + boot-safe audio nodes) plus
+ * nikel-codec.dtsi, which adds the /soc/vcodec node that nikel_vcodec.ko
+ * needs.
+ *
+ * Build: device/nikel/build-live-codec-dtb.sh
+ *   -> device/nikel/dtb/nikel-live.dtb
+ *
+ * Historical bring-up variants are in device/nikel/dts/legacy/ and are NOT
+ * deployed.  Keep this file self-contained: every include below is a tracked
+ * file under device/nikel/.
+ */
+
+#include "../live-hybrid-mmc-connectivity-mt6351.dts"
+#include "../camera-nodes.dtsi"
+#include "../audio-mt6797-v3.dtsi"
+#include "../nikel-codec.dtsi"

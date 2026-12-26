@@ -10,11 +10,11 @@
 # p21: kexec_file_load() reuses the live DT and IGNORES
 # /cust/kexec/camera.dtb.  The plain connectivity DTS has no such node; it
 # exists only through device/nikel/nikel-codec.dtsi, which is included by
-# device/nikel/live-codec.dts.
+# device/nikel/dts/nikel-live.dts.
 #
 # So the deployed chain is:
-#   live-codec.dts (+ nikel-codec.dtsi)
-#     -> device/nikel/live-codec.dtb
+#   device/nikel/dts/nikel-live.dts (+ nikel-codec.dtsi)
+#     -> device/nikel/dtb/nikel-live.dtb
 #       -> packed into the p21 boot image (appended after Image.gz)
 #         -> p21 boots, live DT has /soc/vcodec
 #           -> nikel_vcodec.ko probes, creates /dev/Vcodec
@@ -24,7 +24,7 @@
 # re-derives the DTB and verifies the node is present.
 #
 # IMPORTANT: port/camera/kexec/dtb/camera-live-connectivity-v3-pd.dtb is the
-# BASE that live-codec.dts is built from -- it is EXPECTED to lack the node.
+# BASE that nikel-live.dts derives from -- it is EXPECTED to lack the node.
 # It is not the deployed DT.  The guard reports that explicitly so nobody
 # mistakes the baseline artifact for the live DT.
 #
@@ -43,9 +43,9 @@ set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
 
-BUILD_SCRIPT="$HERE/build-live-codec-dtb.sh"
-LIVE_DTB="$HERE/live-codec.dtb"
-# Baseline the live-codec DTS is derived from: expected to LACK the node.
+BUILD_SCRIPT="$HERE/build-live-dtb.sh"
+LIVE_DTB="$HERE/dtb/nikel-live.dtb"
+# Baseline the nikel-live DTS is derived from: expected to LACK the node.
 V3PD_DTB="$ROOT/port/camera/kexec/dtb/camera-live-connectivity-v3-pd.dtb"
 # A DTB known to lack the node; used only by --self-test to prove the check
 # is not a no-op.
@@ -135,19 +135,19 @@ echo "== nikel live-DT vcodec guard =="
 echo "root: $ROOT"
 echo
 
-# --- 1. Rebuild the live-codec DTB from source -------------------------
+# --- 1. Rebuild the nikel-live DTB from source -------------------------
 if [ "$DO_BUILD" = 1 ]; then
 	if [ ! -f "$BUILD_SCRIPT" ]; then
 		fail "build: missing $BUILD_SCRIPT"
 	else
-		echo "-- rebuilding live-codec DTB (dtc warnings suppressed) --"
+		echo "-- rebuilding nikel-live DTB (dtc warnings suppressed) --"
 		_buildlog="$ROOT/.tmp/check-live-dtb-build.log"
 		mkdir -p "$ROOT/.tmp" 2>/dev/null || _buildlog="/dev/null"
 		if sh "$BUILD_SCRIPT" >"$_buildlog" 2>&1; then
-			pass "build: device/nikel/build-live-codec-dtb.sh succeeded"
+			pass "build: device/nikel/build-live-dtb.sh succeeded"
 			sed -n 's/^live codec DTB: /INFO  rebuilt /p' "$_buildlog"
 		else
-			fail "build: device/nikel/build-live-codec-dtb.sh failed (see $_buildlog)"
+			fail "build: device/nikel/build-live-dtb.sh failed (see $_buildlog)"
 			tail -5 "$_buildlog" 2>/dev/null
 		fi
 	fi
@@ -157,7 +157,7 @@ fi
 
 # --- 2. The rebuilt DTB must carry the node ----------------------------
 # This is the DT p21 must boot.
-required_check "$LIVE_DTB" "live-codec.dtb (p21 live DT source)"
+required_check "$LIVE_DTB" "nikel-live.dtb (p21 live DT source)"
 
 # --- 3. Baseline v3-pd DTB is EXPECTED to lack the node ----------------
 if [ -f "$V3PD_DTB" ]; then
