@@ -122,18 +122,21 @@ chmod -R go-w device/nikel/initramfs-probe device/nikel/vendor-ramdisk
 	| gzip -9 > ../ramdisk-probe.cpio.gz)
 
 # DTBs
-dtc -I dts -O dtb -o device/nikel/live-hybrid.dtb device/nikel/live-hybrid.dts
-dtc -I dts -O dtb -o device/nikel/live-hybrid-mmc.dtb device/nikel/live-hybrid-mmc.dts
+# Historical bring-up DTBs (archived, clearly named; NOT the live p21 DT).
+dtc -I dts -O dtb -o device/nikel/dts/legacy/bringup-hybrid-codec-noseninf.dtb \
+	device/nikel/dts/legacy/bringup-hybrid-codec-noseninf.dts
+dtc -I dts -O dtb -o device/nikel/dts/legacy/bringup-mmc-nocodec-noseninf.dtb \
+	device/nikel/dts/legacy/bringup-mmc-nocodec-noseninf.dts
 
 python3 device/nikel/pack_boot.py \
 	out-tiny/arch/arm64/boot/Image.gz \
-	device/nikel/live-hybrid.dtb \
+	device/nikel/dts/legacy/bringup-hybrid-codec-noseninf.dtb \
 	out/boot-ramlog.img \
 	device/nikel/ramdisk-probe.cpio.gz
 
 python3 device/nikel/pack_boot.py \
 	out-tiny/arch/arm64/boot/Image.gz \
-	device/nikel/live-hybrid-mmc.dtb \
+	device/nikel/dts/legacy/bringup-mmc-nocodec-noseninf.dtb \
 	out/boot-ramlog-mmc.img \
 	device/nikel/ramdisk-probe.cpio.gz
 

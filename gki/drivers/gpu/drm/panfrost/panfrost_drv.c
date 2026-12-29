@@ -592,11 +592,23 @@ static int panfrost_probe(struct platform_device *pdev)
 		goto err_out0;
 	}
 
+	/* The reason we must manually set the PM status and usage counter is
+	 * we have just powered the device up but did not go through the PM
+	 * runtime resume callback, so we need to update these ourselves.
+	 */
+	pm_runtime_get_noresume(pfdev->dev);
 	pm_runtime_set_active(pfdev->dev);
 	pm_runtime_mark_last_busy(pfdev->dev);
 	pm_runtime_enable(pfdev->dev);
 	pm_runtime_set_autosuspend_delay(pfdev->dev, 50); /* ~3 frames */
 	pm_runtime_use_autosuspend(pfdev->dev);
+
+	/*
+	 * nikel: the MT6797 GPU cannot runtime-suspend (no_runtime_suspend),
+	 * so hold an extra PM reference for the whole bound lifetime.  It is
+	 * taken here, after the upstream probe balancing calls, and released
+	 * in panfrost_remove() / the error path below.
+	 */
 	if (pfdev->comp->no_runtime_suspend)
 		pm_runtime_get_noresume(pfdev->dev);
 
@@ -611,14 +623,20 @@ static int panfrost_probe(struct platform_device *pdev)
 
 	panfrost_gem_shrinker_init(ddev);
 
+	pm_runtime_put_autosuspend(pfdev->dev);
+
 	return 0;
 
 err_out1:
+	/* nikel: drop the no_runtime_suspend reference before the generic
+	 * failure unwind; order is the exact mirror of the acquire above. */
 	if (pfdev->comp->no_runtime_suspend)
 		pm_runtime_put_noidle(pfdev->dev);
+	pm_runtime_dont_use_autosuspend(pfdev->dev);
 	pm_runtime_disable(pfdev->dev);
 	panfrost_device_fini(pfdev);
 	pm_runtime_set_suspended(pfdev->dev);
+	pm_runtime_put_noidle(pfdev->dev);
 err_out0:
 	drm_dev_put(ddev);
 	return err;
@@ -632,12 +650,15 @@ static void panfrost_remove(struct platform_device *pdev)
 	drm_dev_unregister(ddev);
 	panfrost_gem_shrinker_cleanup(ddev);
 
-	if (pfdev->comp->no_runtime_suspend)
-		pm_runtime_put_noidle(pfdev->dev);
 	pm_runtime_get_sync(pfdev->dev);
+	pm_runtime_dont_use_autosuspend(pfdev->dev);
 	pm_runtime_disable(pfdev->dev);
 	panfrost_device_fini(pfdev);
 	pm_runtime_set_suspended(pfdev->dev);
+	pm_runtime_put_noidle(pfdev->dev);
+	/* nikel: balance the no_runtime_suspend reference taken in probe */
+	if (pfdev->comp->no_runtime_suspend)
+		pm_runtime_put_noidle(pfdev->dev);
 
 	drm_dev_put(ddev);
 }

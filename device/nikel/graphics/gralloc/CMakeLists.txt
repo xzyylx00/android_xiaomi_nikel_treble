@@ -19,6 +19,23 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarat
 set(GRALLOC_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(GEN ${GRALLOC_ROOT}/generated)
 
+# NDK r30 no longer ships the C++ binder NDK helper headers
+# (binder_interface_utils.h, binder_parcelable_utils.h, binder_to_string.h,
+# binder_enums.h, binder_auto_utils.h, binder_parcelable_utils.h and
+# binder_stability.h) in its sysroot; NDK r27c did.  The AIDL-generated
+# sources (VNDK v34) include them, so add AOSP's binder NDK include trees.
+# r30 still provides <android/binder_ibinder.h> etc. in the sysroot.
+if(NOT AOSP_ROOT)
+    get_filename_component(AOSP_ROOT "${GRALLOC_ROOT}/../../../../AOSP" ABSOLUTE)
+endif()
+set(BINDER_CPP_INCLUDE ${AOSP_ROOT}/frameworks/native/libs/binder/ndk/include_cpp)
+set(BINDER_PLATFORM_INCLUDE ${AOSP_ROOT}/frameworks/native/libs/binder/ndk/include_platform)
+if(EXISTS "${BINDER_CPP_INCLUDE}/android/binder_interface_utils.h")
+    include_directories(SYSTEM "${BINDER_CPP_INCLUDE}" "${BINDER_PLATFORM_INCLUDE}")
+else()
+    message(STATUS "AOSP binder NDK C++ headers not found at ${BINDER_CPP_INCLUDE}; relying on NDK sysroot headers")
+endif()
+
 # The NDK's libbinder_ndk.so stub intentionally omits the LLNDK/system
 # entry points needed by a HAL service (AServiceManager_addService,
 # ABinderProcess_*, AIBinder_markVintfStability).  Link the device's real

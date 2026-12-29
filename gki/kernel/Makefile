@@ -8,10 +8,6 @@ CFLAGS_cred.o = -DANDROID_GKI_VFS_EXPORT_ONLY=VFS_internal_I_am_really_a_filesys
 else
 CFLAGS_cred.o = -DANDROID_GKI_VFS_EXPORT_ONLY=""
 endif
-# Board-specific export shim: only on kernels that export symbols for
-# modules (the p30 GKI build has KALLSYMS/SELINUX on).  Minimal recovery
-# kernels turn those off, so the shim's symbols do not exist there.
-obj-$(CONFIG_KALLSYMS) += ksu_exports.o
 obj-y     = fork.o exec_domain.o panic.o \
 	    cpu.o exit.o softirq.o resource.o \
 	    sysctl.o capability.o ptrace.o user.o \
@@ -20,6 +16,13 @@ obj-y     = fork.o exec_domain.o panic.o \
 	    kthread.o sys_ni.o nsproxy.o \
 	    notifier.o ksysfs.o cred.o reboot.o \
 	    async.o range.o smpboot.o ucount.o regset.o ksyms_common.o
+# Board-specific export shim: only on kernels that export symbols for
+# modules (the p30 GKI build has KALLSYMS/SELINUX on).  Minimal recovery
+# kernels turn those off, so the shim's symbols do not exist there.
+# NOTE: must come AFTER the recursive `obj-y = ...` assignment above;
+# an earlier `obj-$(CONFIG_KALLSYMS) += ksu_exports.o` is silently
+# overwritten when CONFIG_KALLSYMS=y, dropping all 65 shim exports.
+obj-$(CONFIG_KALLSYMS) += ksu_exports.o
 
 obj-$(CONFIG_USERMODE_DRIVER) += usermode_driver.o
 obj-$(CONFIG_MULTIUSER) += groups.o

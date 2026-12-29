@@ -35,7 +35,12 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../../../.." && pwd)
 AOSP=${AOSP:-"$ROOT/AOSP"}
-NDK=${NDK:-"$ROOT/build-gpu/android-ndk-r27c"}
+# NDK selection: explicit NDK= > ANDROID_NDK_HOME > r30 > r27c fallback
+if [ -z "${NDK:-}" ]; then
+    if [ -n "${ANDROID_NDK_HOME:-}" ]; then NDK=$ANDROID_NDK_HOME
+    elif [ -d "$ROOT/build-gpu/android-ndk-r30" ]; then NDK=$ROOT/build-gpu/android-ndk-r30
+    else NDK=$ROOT/build-gpu/android-ndk-r27c; fi
+fi
 CLANG=${NIKEL_PLATFORM_CLANG:-"$AOSP/prebuilts/clang/host/linux-x86/clang-r522817"}
 BUILD=${NIKEL_SWCODEC_BUILD:-"$HERE/build"}
 OUT=${NIKEL_SWCODEC_OUT:-"$HERE/out"}

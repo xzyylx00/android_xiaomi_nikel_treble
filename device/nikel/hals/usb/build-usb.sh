@@ -15,7 +15,10 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../../.." && pwd)
 AOSP=${AOSP:-"$ROOT/AOSP"}
-NDK=${ANDROID_NDK_HOME:-"$ROOT/build-gpu/android-ndk-r27c"}
+# NDK selection: ANDROID_NDK_HOME > r30 > r27c fallback
+if [ -n "${ANDROID_NDK_HOME:-}" ]; then NDK=$ANDROID_NDK_HOME
+elif [ -d "$ROOT/build-gpu/android-ndk-r30" ]; then NDK=$ROOT/build-gpu/android-ndk-r30
+else NDK=$ROOT/build-gpu/android-ndk-r27c; fi
 BUILD=${NIKEL_USB_BUILD:-"$ROOT/build-gpu/usb"}
 JOBS=${JOBS:-$(nproc)}
 

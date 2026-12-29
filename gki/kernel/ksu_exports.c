@@ -11,6 +11,11 @@
  * kernelsu.ko against this exact kernel.  Prototypes are intentionally
  * opaque: the module is rebuilt against the Module.symvers produced by
  * this kernel, so the genksyms CRC of every entry matches the module.
+ *
+ * 6.6.165 note: task_work_add is now exported by upstream
+ * kernel/task_work.c (EXPORT_SYMBOL_GPL, from "ANDROID: export symbols
+ * needed by Rust Binder"), so its duplicate entry was dropped from this
+ * shim.  64 symbols remain (was 65 in 6.6.144).
  */
 #include <linux/export.h>
 
@@ -76,7 +81,6 @@ extern void sidtab_sid2str_put(void);
 extern void strncpy_from_user_nofault(void);
 extern void symtab_insert(void);
 extern void symtab_search(void);
-extern void task_work_add(void);
 extern void __tracepoint_sys_enter(void);
 
 EXPORT_SYMBOL(alloc_uid);
@@ -141,7 +145,6 @@ EXPORT_SYMBOL(sidtab_sid2str_put);
 EXPORT_SYMBOL(strncpy_from_user_nofault);
 EXPORT_SYMBOL(symtab_insert);
 EXPORT_SYMBOL(symtab_search);
-EXPORT_SYMBOL(task_work_add);
 EXPORT_SYMBOL(__tracepoint_sys_enter);
 
 extern void fsnotify_destroy_group(void);

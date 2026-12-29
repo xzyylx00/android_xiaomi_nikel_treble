@@ -1,0 +1,114 @@
+--- a/src/gallium/drivers/panfrost/pan_context.c	2026-02-19 13:55:18.000000000 -0500
++++ b/src/gallium/drivers/panfrost/pan_context.c	2026-12-29 07:56:29.244043106 -0500
+@@ -565,7 +565,8 @@
+ 
+    drmSyncobjDestroy(panfrost_device_fd(dev), panfrost->in_sync_obj);
+    if (panfrost->in_sync_fd != -1) {
+-      close(panfrost->in_sync_fd);
++      if (panfrost->in_sync_fd >= 3)
++         close(panfrost->in_sync_fd);
+       panfrost->in_sync_fd = -1;
+    }
+ 
+@@ -970,8 +971,15 @@
+    ret = drmSyncobjExportSyncFile(panfrost_device_fd(dev), f->syncobj, &fd);
+    assert(!ret);
+ 
++   fd = panfrost_sanitize_fence_fd(fd);
++   if (fd < 0)
++      return;
++
+    sync_accumulate("panfrost", &ctx->in_sync_fd, fd);
+-   close(fd);
++   if (ctx->in_sync_fd >= 0)
++      ctx->in_sync_fd = panfrost_sanitize_fence_fd(ctx->in_sync_fd);
++   if (fd >= 3)
++      close(fd);
+ }
+ 
+ static const struct debug_named_value panfrost_prio_options[] = {
+--- a/src/gallium/drivers/panfrost/pan_csf.c	2026-02-19 13:55:18.000000000 -0500
++++ b/src/gallium/drivers/panfrost/pan_csf.c	2026-12-29 07:56:29.244043106 -0500
+@@ -454,7 +454,8 @@
+ 
+       util_dynarray_append(syncops, struct drm_panthor_sync_op, waitop);
+ 
+-      close(ctx->in_sync_fd);
++      if (ctx->in_sync_fd >= 3)
++         close(ctx->in_sync_fd);
+       ctx->in_sync_fd = -1;
+    }
+ 
+--- a/src/gallium/drivers/panfrost/pan_fence.c	2026-02-19 13:55:18.000000000 -0500
++++ b/src/gallium/drivers/panfrost/pan_fence.c	2026-12-29 07:56:29.244043106 -0500
+@@ -77,7 +77,7 @@
+    int fd = -1;
+ 
+    drmSyncobjExportSyncFile(panfrost_device_fd(dev), f->syncobj, &fd);
+-   return fd;
++   return panfrost_sanitize_fence_fd(fd);
+ }
+ 
+ struct pipe_fence_handle *
+@@ -140,10 +140,17 @@
+       return NULL;
+    }
+ 
++   fd = panfrost_sanitize_fence_fd(fd);
++   if (fd < 0) {
++      mesa_loge("export fd sanitize failed\n");
++      return NULL;
++   }
++
+    struct pipe_fence_handle *f =
+       panfrost_fence_from_fd(ctx, fd, PIPE_FD_TYPE_NATIVE_SYNC);
+ 
+-   close(fd);
++   if (fd >= 3)
++      close(fd);
+ 
+    return f;
+ }
+--- a/src/gallium/drivers/panfrost/pan_fence.h	2026-02-19 13:55:18.000000000 -0500
++++ b/src/gallium/drivers/panfrost/pan_fence.h	2026-12-29 07:56:29.244043106 -0500
+@@ -29,6 +29,28 @@
+ 
+ struct panfrost_context;
+ 
++#include <fcntl.h>
++#include <unistd.h>
++
++/*
++ * Android's fdsan owns fd 0..2 in the process.  A sync-file export can hand
++ * back a low fd when the process has a stale/closed stdin; dup it above the
++ * stdio range so closing the exported fence never trips fdsan.  On failure
++ * return -1 rather than a low fd the caller might close.
++ */
++static inline int
++panfrost_sanitize_fence_fd(int fd)
++{
++   if (fd >= 0 && fd < 3) {
++      int nfd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
++
++      if (nfd >= 3)
++         return nfd;
++      return -1;
++   }
++   return fd;
++}
++
+ struct pipe_fence_handle {
+    struct pipe_reference reference;
+    uint32_t syncobj;
+--- a/src/gallium/drivers/panfrost/pan_jm.c	2026-02-19 13:55:18.000000000 -0500
++++ b/src/gallium/drivers/panfrost/pan_jm.c	2026-12-29 07:56:29.244043106 -0500
+@@ -110,7 +110,8 @@
+       assert(!ret);
+ 
+       in_syncs[submit.in_sync_count++] = ctx->in_sync_obj;
+-      close(ctx->in_sync_fd);
++      if (ctx->in_sync_fd >= 3)
++         close(ctx->in_sync_fd);
+       ctx->in_sync_fd = -1;
+    }
+ 

@@ -22,13 +22,20 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 AOSP="$ROOT/AOSP"
-WORK="${WORK:-/tmp/opencode/hal-build}"
+# Keep scratch inside the workspace; /tmp is a small tmpfs and off-limits.
+WORK="${WORK:-$ROOT/.tmp-hal-new/audio-work}"
 OUT="$HERE/out"
-# r530567 was removed when AOSP was pruned to reduce disk usage; r522817 is the
-# version the camera HAL uses and is sufficient here.  Override with
-# NIKEL_PLATFORM_CLANG if a different toolchain is required.
+# Toolchain selection: explicit NIKEL_PLATFORM_CLANG > NDK r30 (preferred,
+# honouring ANDROID_NDK_HOME) > r27c > AOSP clang-r522817 fallback.
+# r530567 was removed when AOSP was pruned; r522817 is the camera HAL toolchain.
 if [ -n "${NIKEL_PLATFORM_CLANG:-}" ]; then
     CLANG_BASE="$NIKEL_PLATFORM_CLANG"
+elif [ -n "${ANDROID_NDK_HOME:-}" ] && [ -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
+    CLANG_BASE="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+elif [ -x "$ROOT/build-gpu/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
+    CLANG_BASE="$ROOT/build-gpu/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64"
+elif [ -x "$ROOT/build-gpu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" ]; then
+    CLANG_BASE="$ROOT/build-gpu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64"
 elif [ -x "$AOSP/prebuilts/clang/host/linux-x86/clang-r530567/bin/clang++" ]; then
     CLANG_BASE="$AOSP/prebuilts/clang/host/linux-x86/clang-r530567"
 else
@@ -37,7 +44,9 @@ fi
 CLANG="$CLANG_BASE/bin/clang++"
 HIDL="$AOSP/prebuilts/build-tools/linux-x86/bin/hidl-gen"
 XSD="$AOSP/hardware/interfaces/audio/7.1/config/audio_policy_configuration.xsd"
-P26="$ROOT/handoff/2026-12-09-audio-gpu/p26/audio/lib64"
+# Platform link libs: build/audio/libs holds the device closure pulled on
+# 2026-12-23; handoff/ was archived (backup/handoff-archive-2026-12-23.tar.gz).
+P26="$ROOT/build/audio/libs"
 
 for f in "$CLANG" "$HIDL" "$XSD" "$HERE/gen_xsdc_enums.py"; do
     [ -e "$f" ] || { echo "missing $f" >&2; exit 1; }

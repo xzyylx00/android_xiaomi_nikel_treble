@@ -7,7 +7,10 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../../../.." && pwd)
 AOSP=${AOSP:-"$ROOT/AOSP"}
-NDK=${ANDROID_NDK_HOME:-"$ROOT/build-gpu/android-ndk-r27c"}
+# NDK selection: ANDROID_NDK_HOME > r30 > r27c fallback
+if [ -n "${ANDROID_NDK_HOME:-}" ]; then NDK=$ANDROID_NDK_HOME
+elif [ -d "$ROOT/build-gpu/android-ndk-r30" ]; then NDK=$ROOT/build-gpu/android-ndk-r30
+else NDK=$ROOT/build-gpu/android-ndk-r27c; fi
 CLANG=${NIKEL_PLATFORM_CLANG:-"$AOSP/prebuilts/clang/host/linux-x86/clang-r522817"}
 GEN=${NIKEL_AIDL_GEN:-"$ROOT/build-gpu/camera-torch/aidl-gen"}
 V=${NIKEL_VNDK_INCLUDE:-"$AOSP/prebuilts/vndk/v34/arm64/include"}

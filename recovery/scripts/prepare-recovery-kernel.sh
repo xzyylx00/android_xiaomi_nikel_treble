@@ -6,9 +6,26 @@ set -euo pipefail
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REC=$(CDPATH= cd -- "$HERE/.." && pwd)
 ROOT=$(CDPATH= cd -- "$REC/.." && pwd)
-KSRC="$ROOT/gki"
-OUT="$REC/build/kernel"
-CFG="$REC/configs/nikel_recovery.config"
+# KSRC: kernel source tree (default: workspace gki-665/, else gki/).
+# KOUT: kernel build output dir (default: recovery/build/kernel).
+# CFG:  resolved recovery config path (default: recovery/configs/nikel_recovery.config).
+# Override these to build a minimal recovery kernel from another tree without
+# touching the checked-in config or the default build directory, e.g.
+#   KSRC=$ROOT/gki-665 KOUT=$REC/build/kernel-665 \
+#   CFG=$REC/build/kernel-665/nikel_recovery.config \
+#   ./recovery/scripts/prepare-recovery-kernel.sh
+# Default to the current 6.6.165 tree when it exists; gki/ (6.6.144)
+# remains the fallback and can still be selected with KSRC=$ROOT/gki.
+if [ -z "${KSRC:-}" ]; then
+	if [ -f "$ROOT/gki-665/Makefile" ]; then KSRC="$ROOT/gki-665"; else KSRC="$ROOT/gki"; fi
+fi
+OUT="${KOUT:-$REC/build/kernel}"
+# Keep the checked-in config safe: only the default output dir writes back to
+# recovery/configs/nikel_recovery.config; a custom KOUT keeps its own config.
+if [ -z "${CFG:-}" ]; then
+	CFG="$REC/configs/nikel_recovery.config"
+	[ "$OUT" = "$REC/build/kernel" ] || CFG="$OUT/nikel_recovery.config"
+fi
 SC="$KSRC/scripts/config"
 
 mkdir -p "$REC/configs" "$OUT"
