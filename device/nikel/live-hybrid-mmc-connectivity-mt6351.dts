@@ -1119,6 +1119,9 @@
 
 		ap2c2k_ccif@1020b000 {
 			ccif,capability = <0x00>;
+			/* See mdcldma: level-low / falling-edge CCIF + MD WDT
+			 * interrupts must go through sysirq for polarity. */
+			interrupt-parent = <&nikelsysirq>;
 			compatible = "mediatek,ap2c2k_ccif";
 			ccif,minor_base = <0x00>;
 			clocks = <0x31 0x0f>;
@@ -3201,6 +3204,34 @@
 						regulator-min-microvolt = <3300000>;
 						regulator-max-microvolt = <3600000>;
 					};
+
+					/* SIM card supplies.  Stock (pmic.c
+					 * PMIC_LDO_GEN1) marks both LDOs
+					 * regulator-default-on and the modem
+					 * switches the SIM interface on top of
+					 * them.  Without these nodes the rails
+					 * were never registered, AT+CPIN?
+					 * answered ERROR and the MD died with
+					 * a fatal error when the radio came up
+					 * (AT+CFUN=1). */
+					/* EXPERIMENT 2027-01-02: no regulator-always-on.
+					 * Stock marks both SIM LDOs
+					 * regulator-default-on = <1> (off at boot) and
+					 * lets the modem's SIM driver switch the rail
+					 * on (DA_QI_EN).  With always-on the AP
+					 * pins RG_EN=1 and the modem cannot run
+					 * its own off->on sequence. */
+					mt6351_vsim1_reg: vsim1 {
+						regulator-name = "vsim1";
+						regulator-min-microvolt = <1700000>;
+						regulator-max-microvolt = <3100000>;
+					};
+
+					mt6351_vsim2_reg: vsim2 {
+						regulator-name = "vsim2";
+						regulator-min-microvolt = <1700000>;
+						regulator-max-microvolt = <3100000>;
+					};
 				};
 		};
 
@@ -3338,6 +3369,11 @@
 
 		mdcldma@10014000 {
 			compatible = "mediatek,mdcldma";
+			/* MD CCIF is level-low and the MD WDT irq is falling edge;
+			 * mainline GICv3 only takes LEVEL_HIGH / EDGE_RISING on
+			 * SPIs, so route through mtk-sysirq, which inverts the
+			 * polarity in hardware before forwarding to the GIC. */
+			interrupt-parent = <&nikelsysirq>;
 			clocks = <0x31 0x01 0x02 0x31 0x02 0x33 0x02 0x2a 0x02 0x2b 0x02 0x1a 0x02 0x1b 0x02 0x1c 0x02 0x1f 0x02 0x22 0x02 0x25>;
 			mediatek,cldma_capability = <0x06>;
 			mediatek,md_id = <0x00>;
@@ -3511,6 +3547,14 @@
 			compatible = "mediatek,dbgapb";
 			reg = <0x10300000 0xd00000>;
 			interrupts = <0x00 0x8b 0x08>;
+		};
+
+		/* 3.18 CCCI (ccci_plat_common_init) looks up
+		 * "mediatek,dbgapb_base"; the live node is "mediatek,dbgapb".
+		 * Only the JTAG debug bit at +0x10 is read. */
+		dbgapb_base@10300000 {
+			compatible = "mediatek,dbgapb_base";
+			reg = <0x10300000 0x1000>;
 		};
 
 		disp_gamma@14016000 {
@@ -4188,6 +4232,15 @@
 			interrupts = <0x00 0x11c 0x08 0x00 0x11d 0x08>;
 			vcn28-supply = <&mt6351_vcn28_reg>;
 			memory-region = <&consys_reserved>;
+			/* GPS LNA (antenna amplifier enable, GPIO141) selected by
+			 * the vendor WMT driver when /dev/stpgps is opened.  The
+			 * states live in camera-nodes.dtsi (&pio). */
+			pinctrl-names = "default", "gps_lna_state_init",
+					"gps_lna_state_oh", "gps_lna_state_ol";
+			pinctrl-0 = <&gps_lna_off_pins>;
+			pinctrl-1 = <&gps_lna_off_pins>;
+			pinctrl-2 = <&gps_lna_on_pins>;
+			pinctrl-3 = <&gps_lna_off_pins>;
 			status = "okay";
 		};
 
@@ -5013,6 +5066,22 @@
 			 * of_address_to_resource() and requires a "reg"; the
 			 * production dynamic allocation (alloc-ranges/size) has none. */
 			reg = <0x00 0xb7e00000 0x00 0x200000>;
+		};
+
+		/* CCCI modem memory, fixed by LK/the stock DT layout (stock 3.18
+		 * log: ccci_md0 at LK 0xae000000-0xb4ffffff, ccci_share_mem
+		 * 0x8e000000-0x8e5fffff).  The ECCCI driver only remembers these;
+		 * the bootloader already owns them. */
+		reserve-memory-ccci_md1 {
+			compatible = "mediatek,reserve-memory-ccci_md1";
+			no-map;
+			reg = <0x00 0xae000000 0x00 0x7000000>;
+		};
+
+		reserve-memory-ccci_share {
+			compatible = "mediatek,reserve-memory-ccci_share";
+			no-map;
+			reg = <0x00 0x8e000000 0x00 0x600000>;
 		};
 
 		minirdump-reserved-memory@444f0000 {

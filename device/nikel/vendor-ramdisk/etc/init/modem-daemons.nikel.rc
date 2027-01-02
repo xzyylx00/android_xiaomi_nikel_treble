@@ -1,0 +1,98 @@
+# nikel stock MediaTek modem userspace.
+#
+# ccci_mdinit boots MD1/MD3 through the CCCI kernel driver (nikel_ccci.ko):
+#   1. reads MD_Type / MD_SBP from NVRAM (/data/nvram, restored from the
+#      nvdata partition by libnvram on first boot),
+#   2. writes /sys/kernel/ccci/boot ("0") which calls boot_md_store() ->
+#      md_cd_start() -> ccci_load_firmware("modem_1_ulwctg_n.img") from
+#      /vendor/firmware,
+#   3. waits for CCCI_MD_MSG_BOOT_READY / BOOT_UP on /dev/ccci_monitor,
+#   4. then ctl.start's the RIL and mdlogger services.
+#
+# ccci_fsd serves the modem's FS (NVRAM/mddb/mdlog) requests over
+# /dev/ccci_fs; it must run for NVRAM access from the modem to work.
+#
+# SELinux: the stock binaries run with their own labels via file_contexts
+# below; the vendor policy in this port routes vendor_file/system_file
+# executables to the permissive vendor_init domain, so no new domain is
+# needed for bring-up.
+
+on post-fs-data
+    # /data/nvram is a symlink to /nvdata (the nvdata partition, stock
+    # MT6797 layout).  It is created by nikel-nvram.sh at post-fs-data.
+    mkdir /data/mdlog 0770 root system
+    mkdir /data/mdl 0770 root system
+
+service ccci_mdinit /vendor/bin/ccci_mdinit 0
+    class late_start
+    user root
+    group root system radio inet net_raw
+    capabilities SYS_ADMIN SYS_RAWIO SYS_BOOT
+    stdio_to_kmsg
+    disabled
+
+# CCCI FS proxy: must be up before the modem asks for NVRAM files.
+service ccci_fsd /vendor/bin/ccci_fsd 0
+    class late_start
+    user root
+    group root system radio
+    capabilities SYS_ADMIN SYS_RAWIO
+    stdio_to_kmsg
+    disabled
+
+# NVRAM server (32-bit) and the 64-bit binder agent used by MTK services.
+service nvram_daemon /vendor/bin/nvram_daemon
+    class late_start
+    user root
+    group root system radio
+    oneshot
+    stdio_to_kmsg
+    disabled
+
+service nvram_agent_binder /vendor/bin/nvram_agent_binder
+    class late_start
+    user root
+    group root system radio
+    stdio_to_kmsg
+    disabled
+
+# These services are NOT started at boot: the CCCI kernel modules
+# (nikel_ccci_util.ko + nikel_ccci.ko) are an untested 3.18 port and are
+# loaded on demand by nikel-modem-load.sh (setprop nikel.modem.load 1).
+# That script also starts these four services in the right order, after the
+# /dev/ccci_* nodes exist.
+
+# ---- service names the stock ccci_mdinit expects -------------------------
+#
+# ccci_mdinit drives the modem reset/stop handshake by name: it issues
+# `ctl.stop ccci_fsd|gsm0710muxd|emdlogger1|ril-daemon-mtk` and then waits for
+# init.svc.<name> == stopped before it triggers the reset.  If any of those
+# services does not exist, init logs "Could not find '<name>' for ctl.stop" and
+# ccci_mdinit stays in wait_service_ready_to_reset_state_handler forever,
+# ignoring every later CCCI_MD_MSG_BOOT_UP - so a second MD start (TRM /
+# flight-mode cycle) never gets runtime data and the MD hits its WDT.
+#
+# ccci_fsd above is the real FS proxy under the stock name.  The remaining
+# three are stubs: this port implements no 0710 multiplexer, no emdlogger and
+# no mtkrild (the Android 15 radio HAL replaces the latter), but the names must
+# exist so the stop handshake can complete.
+service gsm0710muxd /system/bin/true
+    class late_start
+    user root
+    group root system radio
+    oneshot
+    disabled
+
+service emdlogger1 /system/bin/true
+    class late_start
+    user root
+    group root system radio
+    oneshot
+    disabled
+
+service ril-daemon-mtk /system/bin/true
+    class late_start
+    user root
+    group root system radio
+    oneshot
+    disabled

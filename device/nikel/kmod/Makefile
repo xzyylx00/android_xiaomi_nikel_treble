@@ -64,3 +64,4 @@ ccflags-y += -Wno-error
 
 obj-m += nikel_stp_bt.o
 nikel_stp_bt-y := connectivity/wmt/linux/pub/stp_chrdev_bt.o
+obj-m += nikel_otp.o

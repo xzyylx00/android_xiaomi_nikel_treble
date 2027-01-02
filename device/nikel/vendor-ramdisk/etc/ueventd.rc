@@ -8,6 +8,29 @@
 /sys/class/timed_output/vibrator/enable       0666   root   root
 /dev/stpbt                                    0666   root   root
 
+# GNSS character device created by mtk_wmt.ko (WMT GPS function).  The AIDL
+# GNSS HAL runs as "system"; the driver creates the node 0600 root:root.
+/dev/stpgps                                   0666   root   root
+
+# CCCI modem nodes created by nikel_ccci.ko / nikel_ccci_util.ko.  The stock
+# MediaTek daemons (ccci_mdinit, ccci_fsd) and the radio HAL run as
+# root/system/radio; the CCCI ioctl numbers are the kernel contract.
+/dev/ccci_monitor                             0660   root   radio
+/dev/ccci_fs                                  0660   root   radio
+/dev/ccci_sys                                 0660   root   radio
+/dev/ccci_aud                                 0660   root   radio
+/dev/ccci_rpc                                 0660   root   radio
+/dev/ccci_md_log_ctrl                         0660   root   radio
+/dev/ccci_ioctl0                              0660   root   radio
+/dev/ccci_ioctl1                              0660   root   radio
+/dev/ccci_ioctl2                              0660   root   radio
+/dev/ccci_ioctl3                              0660   root   radio
+/dev/ccci_ioctl4                              0660   root   radio
+/dev/ccci_ipc_1220_0                          0660   root   radio
+/dev/ccci_ipc_1220_2                          0660   root   radio
+/dev/ccci_ipc_1220_4                          0660   root   radio
+/dev/ccci_ttyC0                               0660   root   radio
+
 # MT6797 video codec bring-up (vendor M4U/ION + Vcodec)
 /dev/m4u                                      0666   root   root
 /dev/ion                                      0666   root   root

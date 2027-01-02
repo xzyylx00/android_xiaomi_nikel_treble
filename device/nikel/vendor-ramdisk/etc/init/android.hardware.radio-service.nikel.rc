@@ -1,0 +1,22 @@
+# nikel Android 15 AIDL radio HAL.
+#
+# Registers (AIDL v3, hwbinder via servicemanager):
+#   android.hardware.radio.config.IRadioConfig/default
+#   android.hardware.radio.{modem,network,sim,voice,messaging,data}.IRadioX/slot1
+#
+# The GSI telephony stack (RIL.java) binds these by name.  The HAL only
+# provides the binder surface; modem firmware load and the AT/FS proxy are
+# done by the stock MediaTek userspace (ccci_mdinit / ccci_fsd), started by
+# modem-daemons.nikel.rc.
+#
+# Started at boot class hal (servicemanager is up; VINTF manifest fragment
+# must be present at boot so AServiceManager_addService accepts the
+# VINTF-stable registrations).
+
+service vendor.radio-hal-nikel /vendor/bin/hw/android.hardware.radio-service.nikel
+    class hal
+    user system
+    group system radio
+    capabilities BLOCK_SUSPEND
+    stdio_to_kmsg
+    task_profiles ServiceCapacityLow

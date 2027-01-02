@@ -194,6 +194,42 @@ static const struct regulator_desc mt6351_vcn33_wifi_desc = {
 	.enable_mask = BIT(1),
 };
 
+/* SIM supplies: the MT6351 VSIM1/VSIM2 LDOs (vendor pmic.c
+ * PMIC_LDO_GEN1(vsim1/vsim2, ...)).  The live DT describes both under
+ * pmic/regulators with regulator-always-on, so the core switches them on at
+ * registration.  Tables/registers from port/power/mt6351/mt6351-regulator.c. */
+static const unsigned int mt6351_vsim_voltages[] = {
+	1200000, 1300000, 1700000, 1800000, 1860000, 2760000, 3000000, 3100000,
+};
+
+static const struct regulator_desc mt6351_vsim1_desc = {
+	.name = "vsim1",
+	.of_match = "vsim1",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vsim_voltages),
+	.volt_table = mt6351_vsim_voltages,
+	.vsel_reg = 0x0aee,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a1c,
+	.enable_mask = BIT(1),
+};
+
+static const struct regulator_desc mt6351_vsim2_desc = {
+	.name = "vsim2",
+	.of_match = "vsim2",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &mt6351_table_ldo_ops,
+	.n_voltages = ARRAY_SIZE(mt6351_vsim_voltages),
+	.volt_table = mt6351_vsim_voltages,
+	.vsel_reg = 0x0af2,
+	.vsel_mask = GENMASK(10, 8),
+	.enable_reg = 0x0a22,
+	.enable_mask = BIT(1),
+};
+
 /* Camera rails: the sensors take dovdd/avdd/dvdd from the PMIC's own
  * regulator nodes (`pmic/regulators/{vcama,vcamd,vcamio,vgp3}`), which the
  * DT describes but no GKI driver registers.  Tables and registers are the
@@ -317,6 +353,8 @@ static const struct mt6351_board_rail mt6351_board_rails[] = {
 	{ "vcamd", NULL, &mt6351_vcamd_desc },
 	{ "vcamio", NULL, &mt6351_vcamio_desc },
 	{ "vgp3", NULL, &mt6351_vgp3_desc },
+	{ "vsim1", NULL, &mt6351_vsim1_desc },
+	{ "vsim2", NULL, &mt6351_vsim2_desc },
 };
 
 static bool mt6351_rail_node_is_driven(const char *compatible)

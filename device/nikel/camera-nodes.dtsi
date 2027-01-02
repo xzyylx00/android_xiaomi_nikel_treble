@@ -243,6 +243,24 @@
 			pinmux = <MT6797_GPIO253__FUNC_GPIO253>;
 		};
 	};
+
+	/* GPS antenna amplifier enable (vendor WMT gps_lna_state_*): GPIO141,
+	 * mode 0.  The consys node selects these states when /dev/stpgps is
+	 * opened.  bias-disable is omitted: this driver returns -ENOTSUPP for
+	 * it and would fail the whole state (see the note above). */
+	gps_lna_off_pins: gps-lna-off-pins {
+		pins-lna {
+			pinmux = <MT6797_GPIO141__FUNC_GPIO141>;
+			output-low;
+		};
+	};
+
+	gps_lna_on_pins: gps-lna-on-pins {
+		pins-lna {
+			pinmux = <MT6797_GPIO141__FUNC_GPIO141>;
+			output-high;
+		};
+	};
 };
 
 /* Rear camera: 4 lanes on CSI0, MCLK0.  Lens and calibration EEPROM share

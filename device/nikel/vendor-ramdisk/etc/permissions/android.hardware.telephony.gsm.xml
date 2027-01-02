@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- nikel: GSM telephony feature set.  The radio HAL in
+     /vendor/bin/hw/android.hardware.radio-service.nikel registers the Android 15
+     AIDL radio interfaces and the modem is the MT6797 MD1 via the CCCI driver.
+     Copy from AOSP/frameworks/native/data/etc/android.hardware.telephony.gsm.xml
+     (Android 15). -->
+<permissions>
+    <feature name="android.hardware.telephony" />
+    <feature name="android.software.telecom" />
+    <feature name="android.hardware.telephony.radio.access" />
+    <feature name="android.hardware.telephony.subscription" />
+    <feature name="android.hardware.telephony.gsm" />
+    <feature name="android.hardware.telephony.calling" />
+    <feature name="android.hardware.telephony.data" />
+    <feature name="android.hardware.telephony.messaging" />
+</permissions>

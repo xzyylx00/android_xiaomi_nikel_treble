@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    nikel Android 15 AIDL radio HAL VINTF fragment.
+
+    Android 15 telephony (RIL.java) binds these AIDL v3 interfaces by name:
+      android.hardware.radio.config.IRadioConfig/default      (HAL_SERVICE_RADIO_CONFIG)
+      android.hardware.radio.modem.IRadioModem/slot1          (HAL_SERVICE_MODEM)
+      android.hardware.radio.network.IRadioNetwork/slot1      (HAL_SERVICE_NETWORK)
+      android.hardware.radio.sim.IRadioSim/slot1              (HAL_SERVICE_SIM)
+      android.hardware.radio.voice.IRadioVoice/slot1          (HAL_SERVICE_VOICE)
+      android.hardware.radio.messaging.IRadioMessaging/slot1  (HAL_SERVICE_MESSAGING)
+      android.hardware.radio.data.IRadioData/slot1            (HAL_SERVICE_DATA)
+
+    The GSI framework compatibility matrix (compatibility_matrix.8.xml) declares
+    all of them optional at version 2; v3 is the frozen interface this HAL is
+    built against and getInterfaceVersion() == 3 (v2.X compatible for the
+    v2 clients' calls, RIL.getServiceHalVersion(3) = RADIO_HAL_VERSION_2_2).
+
+    IMPORTANT: the fragment declares <version>2</version> because the GSI's
+    framework compatibility matrix (compatibility_matrix.8.xml) requires the
+    AIDL radio HALs at version 2.  VINTF compares the *declared* version
+    against the matrix; declaring 3 here would fail VintfObject verification.
+    The service itself is built against the frozen v3 interfaces and reports
+    getInterfaceVersion() == 3, which RIL maps to RADIO_HAL_VERSION_2_2 (a
+    superset of the v2 method set).
+    The compatibility_matrix.device.xml of the GSI still requires
+    android.hardware.telephony to be present in the vendor manifest to enable
+    the telephony feature, so each HAL below is declared explicitly.
+
+    This fragment is only read if the vendor manifest and the fragment are
+    merged by the VINTF runtime: /vendor/etc/vintf/manifest/*.xml are all
+    parsed on boot (servicemanager checks AIDL stability declarations at
+    registration time).
+-->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.radio.config</name>
+        <version>2</version>
+        <fqname>IRadioConfig/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.modem</name>
+        <version>2</version>
+        <fqname>IRadioModem/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.network</name>
+        <version>2</version>
+        <fqname>IRadioNetwork/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.sim</name>
+        <version>2</version>
+        <fqname>IRadioSim/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.voice</name>
+        <version>2</version>
+        <fqname>IRadioVoice/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.messaging</name>
+        <version>2</version>
+        <fqname>IRadioMessaging/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.data</name>
+        <version>2</version>
+        <fqname>IRadioData/slot1</fqname>
+    </hal>
+</manifest>

@@ -1,0 +1,6 @@
+service vendor.gnss-default /vendor/bin/hw/android.hardware.gnss-service.nikel
+    class hal
+    user system
+    group system
+    capabilities SYS_NICE
+    stdio_to_kmsg

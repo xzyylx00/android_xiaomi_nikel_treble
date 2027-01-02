@@ -150,6 +150,18 @@ on property:sys.boot_completed=1
 on property:nikel.connectivity.load=1
     start nikel-connectivity-load
 
+# On-demand MTK CCCI modem bring-up (untested 3.18 port; see
+# nikel-modem-load.sh).  Never started automatically: a failed modem probe
+# must not take the boot down.
+service nikel-modem-load /system/bin/sh /vendor/bin/nikel-modem-load.sh
+    class main
+    user root
+    group root system radio
+    oneshot
+    disabled
+
+on property:nikel.modem.load=1
+    start nikel-modem-load
 
 on late-init
     # LM3643 flash-class LEDs (leds-lm3643) are created by the first-stage
@@ -217,6 +229,13 @@ on late-init
     insmod /vendor/lib/modules/nikel_vcodec.ko
     # Consumer IR: GPIO137 software carrier, creates /dev/irtx
     insmod /vendor/lib/modules/nikel_irtx.ko
+    # CCCI modem stack (MD1 + C2K/MD3) is deliberately NOT loaded at boot:
+    # the 3.18 vendor driver port is untested on hardware and a bad first
+    # bring-up would take the whole boot down.  Load it manually once the
+    # base system is up:
+    #   setprop nikel.modem.load 1
+    # which runs nikel-modem-load.sh (insmod nikel_ccci_util.ko, then
+    # nikel_ccci.ko, then the stock MediaTek modem daemons).
     mount none /mnt/cust/audio/lib64/libtinyxml2.so /vendor/lib64/libtinyxml2.so bind
     mount none /mnt/cust/audio/lib64/server_configurable_flags.so /vendor/lib64/server_configurable_flags.so bind
     # Vendor WMT/STP/WiFi/BT stack is loaded automatically at boot; the
